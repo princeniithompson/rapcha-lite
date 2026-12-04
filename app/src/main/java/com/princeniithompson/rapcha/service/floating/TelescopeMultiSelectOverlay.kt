@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -628,15 +629,44 @@ internal class TelescopeMultiSelectOverlay(
         private var deviceBottomRightRadiusPx = 0f
         private var deviceBottomLeftRadiusPx = 0f
 
-        // Animation clock (opening 0..1.2s -> one-time scan 1.25s..2.75s + settle breath -> 350ms close)
-        private var frameAnimator: ValueAnimator? = null
-        private var closeAnimator: ValueAnimator? = null
+        // Wall-clock Handler animation clock (16ms / ~60fps, immune to ANIMATOR_DURATION_SCALE == 0):
+        // opening 0..1.2s -> one-time laser scan 1.25s..2.75s + settle breath -> 350ms close.
+        private var isFrameLoopRunning: Boolean = false
+        private var isCloseLoopRunning: Boolean = false
+        private var closeStartUptimeMs: Long = 0L
+        private var closeCompleteAction: (() -> Unit)? = null
         private var pendingStart: Boolean = false
         private var startOffsetMs: Long = 0L
         private var animStartUptimeMs: Long = 0L
         private var elapsedMs: Long = 0L
         private var isClosing: Boolean = false
         private var closeProgress: Float = 0f
+
+        private val mainFrameTick = object : Runnable {
+            override fun run() {
+                if (!isFrameLoopRunning || isClosing) return
+                elapsedMs = (SystemClock.uptimeMillis() - animStartUptimeMs).coerceAtLeast(startOffsetMs)
+                invalidate()
+                mainHandler.postDelayed(this, 16L)
+            }
+        }
+
+        private val closeFrameTick = object : Runnable {
+            override fun run() {
+                if (!isCloseLoopRunning) return
+                val elapsed = (SystemClock.uptimeMillis() - closeStartUptimeMs).coerceAtLeast(0L)
+                closeProgress = (elapsed.toFloat() / ScreenEdgeGlowMath.CLOSE_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+                invalidate()
+                if (closeProgress >= 1f) {
+                    isCloseLoopRunning = false
+                    val action = closeCompleteAction
+                    closeCompleteAction = null
+                    action?.invoke()
+                } else {
+                    mainHandler.postDelayed(this, 16L)
+                }
+            }
+        }
 
         internal val currentElapsedMsForTest: Long
             get() = elapsedMs
@@ -775,26 +805,17 @@ internal class TelescopeMultiSelectOverlay(
             pendingStart = false
             animStartUptimeMs = SystemClock.uptimeMillis() - startOffsetMs
             elapsedMs = startOffsetMs
-            frameAnimator?.cancel()
-            frameAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 10_000L
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = LinearInterpolator()
-                addUpdateListener {
-                    if (!isClosing) {
-                        elapsedMs = (SystemClock.uptimeMillis() - animStartUptimeMs).coerceAtLeast(startOffsetMs)
-                        invalidate()
-                    }
-                }
-                start()
-            }
+            mainHandler.removeCallbacks(mainFrameTick)
+            isFrameLoopRunning = true
+            invalidate()
+            mainHandler.postDelayed(mainFrameTick, 16L)
         }
 
         fun playCloseAnimation(onComplete: () -> Unit) {
             pendingStart = false
-            frameAnimator?.cancel()
-            frameAnimator = null
-            closeAnimator?.cancel()
+            isFrameLoopRunning = false
+            mainHandler.removeCallbacks(mainFrameTick)
+            mainHandler.removeCallbacks(closeFrameTick)
             isClosing = true
             closeProgress = 0f
             var completed = false
@@ -804,23 +825,11 @@ internal class TelescopeMultiSelectOverlay(
                     onComplete()
                 }
             }
-            closeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = ScreenEdgeGlowMath.CLOSE_DURATION_MS
-                interpolator = LinearInterpolator()
-                addUpdateListener { anim ->
-                    closeProgress = (anim.animatedValue as? Float) ?: 1f
-                    invalidate()
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        finishOnce()
-                    }
-                    override fun onAnimationCancel(animation: Animator) {
-                        finishOnce()
-                    }
-                })
-                start()
-            }
+            closeStartUptimeMs = SystemClock.uptimeMillis()
+            closeCompleteAction = ::finishOnce
+            isCloseLoopRunning = true
+            invalidate()
+            mainHandler.postDelayed(closeFrameTick, 16L)
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -839,10 +848,16 @@ internal class TelescopeMultiSelectOverlay(
         fun stopGlowAnimation() {
             pendingStart = false
             startOffsetMs = 0L
-            frameAnimator?.cancel()
-            frameAnimator = null
-            closeAnimator?.cancel()
-            closeAnimator = null
+            isFrameLoopRunning = false
+            mainHandler.removeCallbacks(mainFrameTick)
+            val wasClosing = isCloseLoopRunning
+            isCloseLoopRunning = false
+            mainHandler.removeCallbacks(closeFrameTick)
+            val pendingClose = closeCompleteAction
+            closeCompleteAction = null
+            if (wasClosing) {
+                pendingClose?.invoke()
+            }
             isClosing = false
             closeProgress = 0f
         }

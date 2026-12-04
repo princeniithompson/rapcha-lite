@@ -22,6 +22,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.princeniithompson.rapcha.ui.components.overlay.animateWallClockProgress
+import com.princeniithompson.rapcha.ui.components.overlay.rememberWallClockElapsedMs
+import com.princeniithompson.rapcha.ui.components.overlay.wallClockLerp
+import com.princeniithompson.rapcha.ui.components.overlay.wallClockRestartFraction
+import com.princeniithompson.rapcha.ui.components.overlay.wallClockReverseFraction
 
 /**
  * State holder managing animations, audio amplitude smoothing, and completion transitions
@@ -84,103 +89,51 @@ fun rememberFloatingDictationPopupState(
     bubbleVisible: Boolean = true,
     lowPower: Boolean = false
 ): FloatingDictationPopupState {
-    var glowPulseProvider: () -> Float = { 0.95f }
-    var phase1Provider: () -> Float = { 0f }
-    var phase2Provider: () -> Float = { 0f }
-    var idleBreathingProvider: () -> Float = { 0.12f }
-    var waitingLoopAnimProvider: () -> Float = { 0f }
-    var cursorAlphaProvider: () -> Float = { 1f }
+    val twoPi = (2.0 * Math.PI).toFloat()
+    val elapsedMs = rememberWallClockElapsedMs(active = bubbleVisible, lowPower = lowPower)
+    val glowPulseProvider: () -> Float
+    val phase1Provider: () -> Float
+    val phase2Provider: () -> Float
+    val idleBreathingProvider: () -> Float
+    val waitingLoopAnimProvider: () -> Float
+    val cursorAlphaProvider: () -> Float
 
     if (bubbleVisible) {
-        val infiniteTransition = rememberInfiniteTransition(label = "auroraGlow")
         if (lowPower) {
-            // Low-power mode: animate only 2 values with longer, gentler tweens, read only in draw/layer phase
-            val p1State = infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = (2f * Math.PI).toFloat(),
-                animationSpec = infiniteRepeatable(
-                    animation = tween(3600, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "phase1"
-            )
-            val cAlphaState = infiniteTransition.animateFloat(
-                initialValue = 1f,
-                targetValue = 0.15f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "cursorBlink"
-            )
-            phase1Provider = { p1State.value }
-            phase2Provider = { (2f * Math.PI).toFloat() - p1State.value }
-            glowPulseProvider = { 0.92f + 0.08f * kotlin.math.sin(p1State.value.toDouble()).toFloat() }
+            phase1Provider = { wallClockRestartFraction(elapsedMs(), 3600L) * twoPi }
+            phase2Provider = { twoPi - wallClockRestartFraction(elapsedMs(), 3600L) * twoPi }
+            glowPulseProvider = {
+                val p1 = wallClockRestartFraction(elapsedMs(), 3600L) * twoPi
+                0.92f + 0.08f * kotlin.math.sin(p1.toDouble()).toFloat()
+            }
             idleBreathingProvider = { 0.12f }
-            waitingLoopAnimProvider = { (p1State.value / (2f * Math.PI.toFloat())).coerceIn(0f, 1f) }
-            cursorAlphaProvider = { cAlphaState.value }
+            waitingLoopAnimProvider = { wallClockRestartFraction(elapsedMs(), 3600L) }
+            cursorAlphaProvider = {
+                wallClockLerp(1f, 0.15f, wallClockReverseFraction(elapsedMs(), 850L, FastOutSlowInEasing))
+            }
         } else {
-            val animGlowPulseState = infiniteTransition.animateFloat(
-                initialValue = 0.85f,
-                targetValue = 1.05f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "glowPulse"
-            )
-            val animPhase1State = infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = (2f * Math.PI).toFloat(),
-                animationSpec = infiniteRepeatable(
-                    animation = tween(2200, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "phase1"
-            )
-            val animPhase2State = infiniteTransition.animateFloat(
-                initialValue = (2f * Math.PI).toFloat(),
-                targetValue = 0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(3000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "phase2"
-            )
-            val animIdleBreathingState = infiniteTransition.animateFloat(
-                initialValue = 0.08f,
-                targetValue = 0.18f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(2400, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "idleBreathing"
-            )
-            val animWaitingLoopState = infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1800, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "waitingLoopAnim"
-            )
-            val animCursorAlphaState = infiniteTransition.animateFloat(
-                initialValue = 1f,
-                targetValue = 0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 550, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "cursorBlink"
-            )
-            glowPulseProvider = { animGlowPulseState.value }
-            phase1Provider = { animPhase1State.value }
-            phase2Provider = { animPhase2State.value }
-            idleBreathingProvider = { animIdleBreathingState.value }
-            waitingLoopAnimProvider = { animWaitingLoopState.value }
-            cursorAlphaProvider = { animCursorAlphaState.value }
+            glowPulseProvider = {
+                wallClockLerp(0.85f, 1.05f, wallClockReverseFraction(elapsedMs(), 1800L, FastOutSlowInEasing))
+            }
+            phase1Provider = { wallClockRestartFraction(elapsedMs(), 2200L) * twoPi }
+            phase2Provider = { (1f - wallClockRestartFraction(elapsedMs(), 3000L)) * twoPi }
+            idleBreathingProvider = {
+                wallClockLerp(0.08f, 0.18f, wallClockReverseFraction(elapsedMs(), 2400L, FastOutSlowInEasing))
+            }
+            waitingLoopAnimProvider = {
+                FastOutSlowInEasing.transform(wallClockRestartFraction(elapsedMs(), 1800L))
+            }
+            cursorAlphaProvider = {
+                wallClockLerp(1f, 0f, wallClockReverseFraction(elapsedMs(), 550L, FastOutSlowInEasing))
+            }
         }
+    } else {
+        glowPulseProvider = { 0.95f }
+        phase1Provider = { 0f }
+        phase2Provider = { 0f }
+        idleBreathingProvider = { 0.12f }
+        waitingLoopAnimProvider = { 0f }
+        cursorAlphaProvider = { 1f }
     }
 
     // Asymmetric audio amplitude tracking; silent mimicTalkingWhenSilent modulation runs in draw phase.
@@ -208,15 +161,14 @@ fun rememberFloatingDictationPopupState(
     val isFinalizing = isPendingFinalizing || isCompletingLocally
     val isFinishingActive = isFinalizing || isPolishing
 
-    val exitAnim = remember { Animatable(0f) }
+    val exitAnimProgress = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(isFinishingActive) {
         if (isFinishingActive) {
-            exitAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 1400, easing = LinearEasing)
-            )
+            animateWallClockProgress(durationMs = 1400L) { raw ->
+                exitAnimProgress.floatValue = raw
+            }
         } else {
-            exitAnim.snapTo(0f)
+            exitAnimProgress.floatValue = 0f
         }
     }
 
@@ -255,10 +207,10 @@ fun rememberFloatingDictationPopupState(
             animatedAmplitudeProvider = { animatedAmplitudeState.value },
             idleBreathingProvider = idleBreathingProvider,
             cursorAlphaProvider = cursorAlphaProvider,
-            morphProgressProvider = { exitAnim.value },
+            morphProgressProvider = { exitAnimProgress.floatValue },
             sunsetEntranceProgress = 1f,
             waitingLoopProgressProvider = {
-                if (isFinishingActive && exitAnim.value >= 0.999f) waitingLoopAnimProvider() else 0f
+                if (isFinishingActive && exitAnimProgress.floatValue >= 0.999f) waitingLoopAnimProvider() else 0f
             },
             isFinalizing = isFinalizing,
             isPolishing = isPolishing,

@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -184,38 +185,30 @@ fun PixelGlowOverlayPill(
     val keyboardButtonColor = Color(withAlpha(palette.accent900, 1f))
     val keyboardIconColor = Color(withAlpha(palette.accent100, 1f))
 
-    // Respect system "Remove animations" (animator duration scale == 0)
-    val animationsDisabled = remember(appContext) {
-        runCatching {
-            Settings.Global.getFloat(
-                appContext.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
-        }.getOrDefault(false)
-    }
-
-    // 1. Sequenced Fixed-Envelope START Animation ("Opening Wings": 1200 ms total)
-    val instantCalm = staticPreview || animationsDisabled
-    val glowReveal = remember(instantCalm) { Animatable(1f) }
-    val startElapsedMs = remember(instantCalm) { Animatable(if (instantCalm) 1250f else 0f) }
+    // 1. Sequenced Fixed-Envelope START Animation ("Opening Wings": 1200 ms total).
+    // Driven by wall-clock withFrameNanos so live voice reactivity and opening/closing wings
+    // stay smooth even when Samsung "Reduce animations" (ANIMATOR_DURATION_SCALE == 0) is enabled.
+    val instantCalm = staticPreview
+    val glowReveal = remember(instantCalm) { mutableFloatStateOf(1f) }
+    val startElapsedMs = remember(instantCalm) { mutableFloatStateOf(if (instantCalm) 1250f else 0f) }
     val finishController = remember { PixelGlowFinishController() }
     val finishEnvelopeState = remember { mutableStateOf<RainbowEnvelopeState?>(null) }
-    val buttonReveal = remember(instantCalm) { Animatable(if (instantCalm) 1f else 0f) }
+    val buttonReveal = remember(instantCalm) { mutableFloatStateOf(if (instantCalm) 1f else 0f) }
     val latestFinishSignal by rememberUpdatedState(finishSignal)
     val latestOnFinishExitComplete by rememberUpdatedState(onFinishExitComplete)
 
     LaunchedEffect(instantCalm) {
         if (!instantCalm) {
             launch {
-                buttonReveal.animateTo(1f, tween(durationMillis = 180, easing = SmoothEaseOut))
+                animateWallClockProgress(durationMs = 180L, easing = SmoothEaseOut) { eased ->
+                    buttonReveal.floatValue = eased
+                }
             }
             launch {
-                startElapsedMs.snapTo(0f)
-                startElapsedMs.animateTo(
-                    targetValue = 1200f,
-                    animationSpec = tween(durationMillis = 1200, easing = androidx.compose.animation.core.LinearEasing)
-                )
+                startElapsedMs.floatValue = 0f
+                animateWallClockProgress(durationMs = 1200L) { raw ->
+                    startElapsedMs.floatValue = raw * 1200f
+                }
             }
         }
     }
@@ -272,18 +265,17 @@ fun PixelGlowOverlayPill(
             finishEnvelopeState.value = null
             if (hadFinalizing) {
                 hadFinalizing = false
-                startElapsedMs.snapTo(0f)
+                startElapsedMs.floatValue = 0f
                 launch {
-                    startElapsedMs.animateTo(
-                        targetValue = 1200f,
-                        animationSpec = tween(durationMillis = 1200, easing = androidx.compose.animation.core.LinearEasing)
-                    )
+                    animateWallClockProgress(durationMs = 1200L) { raw ->
+                        startElapsedMs.floatValue = raw * 1200f
+                    }
                 }
             }
         }
     }
 
-    // Ensure "Remove animations" mode still notifies collapse immediately once text has landed
+    // Ensure static preview still notifies collapse if ever triggered
     LaunchedEffect(instantCalm, isPendingFinalizing, finishSignal.stage) {
         if (instantCalm && isPendingFinalizing && finishSignal.stage == PixelGlowFinishStage.INJECTED) {
             latestOnFinishExitComplete()
@@ -298,7 +290,7 @@ fun PixelGlowOverlayPill(
         if (instantCalm) {
             return RainbowEnvelopeState()
         }
-        return evalStartRainbowEnvelope(startElapsedMs.value)
+        return evalStartRainbowEnvelope(startElapsedMs.floatValue)
     }
 
     // 3. Single Fluid Physics & dB Voice Engine (60fps normal, ~30fps adaptive pacing on lowPower)
@@ -333,7 +325,8 @@ fun PixelGlowOverlayPill(
     }
 
     // Keep voice-reactive animation running smoothly even on low-end / lowPower devices (paced to 30fps)
-    val shouldAnimate = !staticPreview && !animationsDisabled && bubbleVisible &&
+    // and even when system "Reduce animations" is turned on.
+    val shouldAnimate = !staticPreview && bubbleVisible &&
         (isRecording || isPendingFinalizing)
 
     val pillShape = RoundedCornerShape(23.dp)
@@ -365,57 +358,57 @@ fun PixelGlowOverlayPill(
                         isPendingFinalizing = isPendingFinalizing,
                         audioAmplitudeProvider = { latestAmplitude },
                         speechBandDbProvider = { latestSpeechBandDbProvider() },
-                        glowRevealProvider = { glowReveal.value },
-                        rainbowEnvelopeProvider = { currentRainbowEnvelope() },
-                        onHeartbeat = { entry ->
-                            if (!staticPreview) {
-                                val span = (entry.maxH5s - entry.minH5s).coerceAtLeast(0f)
-                                val latencyStr = if (entry.firstReactionLatencyMs >= 0L) "${entry.firstReactionLatencyMs}ms" else "pending"
-                                val msg = "t=${"%.1f".format(entry.timeSinceStartSec)}s state=${entry.state} " +
-                                    "level=${"%.1f".format(entry.levelDb)}dB floor=${"%.1f".format(entry.noiseFloorDb)}dB " +
-                                    "energy=${"%.3f".format(entry.energy)} firstReact=$latencyStr " +
-                                    "frames=${entry.frameCount} h5s=[${"%.3f".format(entry.minH5s)}..${"%.3f".format(entry.maxH5s)}] " +
-                                    "span=${"%.3f".format(span)}"
-                                if (entry.frozen) {
-                                    Log.w(TAG, "FROZEN $msg")
-                                } else {
-                                    Log.i(TAG, "tick $msg")
-                                }
-                                DictationTelemetryRepository.recordGlowHeartbeat(appContext, entry)
+                    glowRevealProvider = { glowReveal.floatValue },
+                    rainbowEnvelopeProvider = { currentRainbowEnvelope() },
+                    onHeartbeat = { entry ->
+                        if (!staticPreview) {
+                            val span = (entry.maxH5s - entry.minH5s).coerceAtLeast(0f)
+                            val latencyStr = if (entry.firstReactionLatencyMs >= 0L) "${entry.firstReactionLatencyMs}ms" else "pending"
+                            val msg = "t=${"%.1f".format(entry.timeSinceStartSec)}s state=${entry.state} " +
+                                "level=${"%.1f".format(entry.levelDb)}dB floor=${"%.1f".format(entry.noiseFloorDb)}dB " +
+                                "energy=${"%.3f".format(entry.energy)} firstReact=$latencyStr " +
+                                "frames=${entry.frameCount} h5s=[${"%.3f".format(entry.minH5s)}..${"%.3f".format(entry.maxH5s)}] " +
+                                "span=${"%.3f".format(span)}"
+                            if (entry.frozen) {
+                                Log.w(TAG, "FROZEN $msg")
+                            } else {
+                                Log.i(TAG, "tick $msg")
                             }
+                            DictationTelemetryRepository.recordGlowHeartbeat(appContext, entry)
                         }
-                    )
-                }
-            },
-            update = { view ->
-                view.bind(
-                    engine = engine,
-                    palette = palette,
-                    lowPower = lowPower,
-                    shouldAnimate = shouldAnimate,
-                    isRecording = isRecording,
-                    isPendingFinalizing = isPendingFinalizing,
-                    audioAmplitudeProvider = { latestAmplitude },
-                    speechBandDbProvider = { latestSpeechBandDbProvider() },
-                    glowRevealProvider = { glowReveal.value },
-                    rainbowEnvelopeProvider = { currentRainbowEnvelope() }
+                    }
                 )
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+            }
+        },
+        update = { view ->
+            view.bind(
+                engine = engine,
+                palette = palette,
+                lowPower = lowPower,
+                shouldAnimate = shouldAnimate,
+                isRecording = isRecording,
+                isPendingFinalizing = isPendingFinalizing,
+                audioAmplitudeProvider = { latestAmplitude },
+                speechBandDbProvider = { latestSpeechBandDbProvider() },
+                glowRevealProvider = { glowReveal.floatValue },
+                rainbowEnvelopeProvider = { currentRainbowEnvelope() }
+            )
+        },
+        modifier = Modifier.fillMaxSize()
+    )
 
-        // Foreground corner buttons (pure `system_accent1_*` tones, zero black)
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp)
-                .graphicsLayer {
-                    val reveal = buttonReveal.value
-                    alpha = reveal
-                    val s = 0.88f + 0.12f * reveal
-                    scaleX = s
-                    scaleY = s
-                },
+    // Foreground corner buttons (pure `system_accent1_*` tones, zero black)
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 6.dp)
+            .graphicsLayer {
+                val reveal = buttonReveal.floatValue
+                alpha = reveal
+                val s = 0.88f + 0.12f * reveal
+                scaleX = s
+                scaleY = s
+            },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {

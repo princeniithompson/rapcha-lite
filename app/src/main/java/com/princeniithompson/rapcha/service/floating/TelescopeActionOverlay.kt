@@ -28,12 +28,10 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import kotlin.math.abs
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import com.princeniithompson.rapcha.ui.components.overlay.rememberWallClockElapsedMs
+import com.princeniithompson.rapcha.ui.components.overlay.wallClockLerp
+import com.princeniithompson.rapcha.ui.components.overlay.wallClockRestartFraction
+import com.princeniithompson.rapcha.ui.components.overlay.wallClockReverseFraction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -2001,43 +1999,7 @@ private fun TelescopeResultCard(
  */
 @Composable
 private fun TelescopeGeneratingStarRow() {
-    val infiniteTransition = rememberInfiniteTransition(label = "telescope_sparkle_loading")
-    val starScale by infiniteTransition.animateFloat(
-        initialValue = 0.82f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 720, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "star_scale"
-    )
-    val starRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2_600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "star_rotation"
-    )
-    val haloScale by infiniteTransition.animateFloat(
-        initialValue = 0.90f,
-        targetValue = 1.10f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "halo_scale"
-    )
-    val haloAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.62f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "halo_alpha"
-    )
+    val elapsedMs = rememberWallClockElapsedMs(active = true)
 
     var dotCount by remember { mutableIntStateOf(1) }
     LaunchedEffect(Unit) {
@@ -2059,9 +2021,11 @@ private fun TelescopeGeneratingStarRow() {
             modifier = Modifier
                 .size(36.dp)
                 .graphicsLayer {
-                    scaleX = haloScale
-                    scaleY = haloScale
-                    alpha = haloAlpha
+                    val haloWave = wallClockReverseFraction(elapsedMs(), 820L, FastOutSlowInEasing)
+                    val hScale = wallClockLerp(0.90f, 1.10f, haloWave)
+                    scaleX = hScale
+                    scaleY = hScale
+                    alpha = wallClockLerp(0.62f, 1f, haloWave)
                 }
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primaryContainer),
@@ -2074,9 +2038,15 @@ private fun TelescopeGeneratingStarRow() {
                 modifier = Modifier
                     .size(19.dp)
                     .graphicsLayer {
-                        scaleX = starScale
-                        scaleY = starScale
-                        rotationZ = starRotation
+                        val ms = elapsedMs()
+                        val sScale = wallClockLerp(
+                            0.82f,
+                            1.18f,
+                            wallClockReverseFraction(ms, 720L, FastOutSlowInEasing)
+                        )
+                        scaleX = sScale
+                        scaleY = sScale
+                        rotationZ = wallClockRestartFraction(ms, 2_600L) * 360f
                     }
             )
         }

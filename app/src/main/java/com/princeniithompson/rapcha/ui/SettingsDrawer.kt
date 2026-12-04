@@ -171,7 +171,9 @@ internal fun SettingsContent(
     onOpenAccount: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onSyncProfileAndLimits: () -> Unit = {},
-    onOpenUsageDetails: () -> Unit = {}
+    onOpenUsageDetails: () -> Unit = {},
+    systemAnimationsDisabled: Boolean = false,
+    onOpenAnimationSettings: () -> Unit = {}
 ) {
     val isLargeFont = LocalDensity.current.fontScale >= 1.55f
     val profile by UserProfileRepository.profile.collectAsState()
@@ -338,6 +340,14 @@ internal fun SettingsContent(
                 snapshot = usage,
                 onClick = onOpenUsageDetails
             )
+
+            // 3. System animations off alert (only visible when phone animations are turned off)
+            if (systemAnimationsDisabled) {
+                Spacer(modifier = Modifier.height(14.dp))
+                DrawerAnimationsOffAlertCard(
+                    onClick = onOpenAnimationSettings
+                )
+            }
         }
 
         // Pinned bottom Settings row (respects navigation bar inset)
@@ -373,6 +383,63 @@ internal fun SettingsContent(
                     textAlign = TextAlign.Start
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun DrawerAnimationsOffAlertCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .testTag("drawer_animations_off_alert")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            TonalIconWell(
+                icon = Icons.Rounded.ErrorOutline,
+                containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Animations off",
+                    fontSize = 16.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    textAlign = TextAlign.Start
+                )
+                Text(
+                    text = "Tap to turn phone animations on.",
+                    fontSize = 16.sp,
+                    lineHeight = 24.sp,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    textAlign = TextAlign.Start
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Open phone animation settings",
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

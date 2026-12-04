@@ -12,14 +12,15 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -57,7 +58,7 @@ internal class TelescopeUndoPillOverlay(
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var rootView: View? = null
-    private var countdownAnimator: ValueAnimator? = null
+    private var countdownTickRunnable: Runnable? = null
     private var activeSnapshotId: String? = null
     private var autoDismissRunnable: Runnable? = null
 
@@ -226,16 +227,23 @@ internal class TelescopeUndoPillOverlay(
             .setInterpolator(DecelerateInterpolator())
             .start()
 
-        // Smooth bottom countdown bar spanning strictly AUTO_DISMISS_MS (5s)
-        val animator = ValueAnimator.ofFloat(1f, 0f).apply {
-            duration = AUTO_DISMISS_MS
-            interpolator = LinearInterpolator()
-            addUpdateListener { va ->
-                capsule.setCountdownFraction((va.animatedValue as? Float) ?: 0f)
+        // Smooth bottom countdown bar spanning strictly AUTO_DISMISS_MS (5s), driven by
+        // wall-clock Handler ticks so it stays smooth even when Reduce animations is enabled.
+        val countdownStartUptimeMs = SystemClock.uptimeMillis()
+        capsule.setCountdownFraction(1f)
+        val tickRunnable = object : Runnable {
+            override fun run() {
+                if (countdownTickRunnable !== this || rootView == null) return
+                val elapsed = (SystemClock.uptimeMillis() - countdownStartUptimeMs).coerceAtLeast(0L)
+                val fraction = (1f - elapsed.toFloat() / AUTO_DISMISS_MS.toFloat()).coerceIn(0f, 1f)
+                capsule.setCountdownFraction(fraction)
+                if (fraction > 0f && rootView != null) {
+                    mainHandler.postDelayed(this, 16L)
+                }
             }
-            start()
         }
-        countdownAnimator = animator
+        countdownTickRunnable = tickRunnable
+        mainHandler.postDelayed(tickRunnable, 16L)
 
         // Hard 5-second max timeout (never stays longer than 5,000ms)
         val timeoutRunnable = Runnable {
@@ -256,8 +264,8 @@ internal class TelescopeUndoPillOverlay(
     private fun dismissInternal(animate: Boolean, notifyDismissed: Boolean) {
         autoDismissRunnable?.let { mainHandler.removeCallbacks(it) }
         autoDismissRunnable = null
-        countdownAnimator?.cancel()
-        countdownAnimator = null
+        countdownTickRunnable?.let { mainHandler.removeCallbacks(it) }
+        countdownTickRunnable = null
 
         val dismissedId = activeSnapshotId
         activeSnapshotId = null

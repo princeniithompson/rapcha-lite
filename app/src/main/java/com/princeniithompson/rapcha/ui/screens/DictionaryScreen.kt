@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
+import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,7 +73,8 @@ fun DictionaryScreen(
     modifier: Modifier = Modifier,
     draftTerm: String? = null,
     onDraftConsumed: () -> Unit = {},
-    onOpenVoiceReview: (String?) -> Unit = {}
+    onOpenVoiceReview: (String?) -> Unit = {},
+    drawerAlertCount: Int = 0
 ) {
     val vocabularyList by CustomVocabularyRepository.vocabulary.collectAsState()
     val pendingCandidates by CustomVocabularyRepository.pendingCandidates.collectAsState()
@@ -123,16 +125,11 @@ fun DictionaryScreen(
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
-                IconButton(
+                HamburgerMenuButton(
+                    alertCount = drawerAlertCount,
                     onClick = onOpenMenu,
                     modifier = Modifier.align(Alignment.CenterStart)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Menu,
-                        contentDescription = "Menu",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,

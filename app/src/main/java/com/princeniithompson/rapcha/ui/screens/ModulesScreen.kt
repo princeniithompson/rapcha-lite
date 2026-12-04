@@ -77,6 +77,7 @@ import com.princeniithompson.rapcha.data.ModuleItem
 import com.princeniithompson.rapcha.data.TargetLanguageItem
 import com.princeniithompson.rapcha.data.ToneItem
 import com.princeniithompson.rapcha.data.ToneRepository
+import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
 
 private enum class ModulesSubScreen {
     MAIN,
@@ -89,7 +90,8 @@ private enum class ModulesSubScreen {
 @Composable
 fun ModulesScreen(
     onOpenMenu: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    drawerAlertCount: Int = 0
 ) {
     var subScreen by remember { mutableStateOf(ModulesSubScreen.MAIN) }
     var activeHistoryPersonaId by remember { mutableStateOf<String?>(null) }
@@ -98,6 +100,7 @@ fun ModulesScreen(
         ModulesSubScreen.MAIN -> {
             ModulesMainContent(
                 onOpenMenu = onOpenMenu,
+                drawerAlertCount = drawerAlertCount,
                 onConfigureModule = { moduleId ->
                     subScreen = when (moduleId) {
                         ToneRepository.MODULE_TONE -> ModulesSubScreen.CONFIGURE_TONE
@@ -154,7 +157,8 @@ fun ModulesScreen(
 private fun ModulesMainContent(
     onOpenMenu: () -> Unit,
     onConfigureModule: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    drawerAlertCount: Int = 0
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -236,16 +240,11 @@ private fun ModulesMainContent(
                 .padding(horizontal = 2.dp),
             contentAlignment = Alignment.Center
         ) {
-            IconButton(
+            HamburgerMenuButton(
+                alertCount = drawerAlertCount,
                 onClick = onOpenMenu,
                 modifier = Modifier.align(Alignment.CenterStart)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Menu,
-                    contentDescription = "Menu",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,

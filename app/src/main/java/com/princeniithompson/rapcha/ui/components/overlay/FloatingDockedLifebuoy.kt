@@ -48,16 +48,12 @@ fun FloatingDockedLifebuoy(
     staticPreview: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    // v23: rotation is read in the layer lambda only (no recomposition per frame).
-    val spin: () -> Float = if (!staticPreview && spinning && bubbleVisible) {
-        val transition = rememberInfiniteTransition(label = "ring")
-        val animatedSpin = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(2500, easing = LinearEasing), RepeatMode.Restart),
-            label = "spin"
-        )
-        ({ animatedSpin.value })
+    // v23+: rotation is read in the layer lambda only (no recomposition per frame) and driven
+    // by wall-clock withFrameNanos so finishing spin stays visible even with Reduce animations on.
+    val spinActive = !staticPreview && spinning && bubbleVisible
+    val elapsedMs = rememberWallClockElapsedMs(active = spinActive)
+    val spin: () -> Float = if (spinActive) {
+        ({ wallClockRestartFraction(elapsedMs(), 2500L) * 360f })
     } else {
         ({ 0f })
     }

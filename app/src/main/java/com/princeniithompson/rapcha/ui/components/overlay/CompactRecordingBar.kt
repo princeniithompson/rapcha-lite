@@ -124,56 +124,27 @@ fun CompactRecordingBar(
     staticPreview: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    // v23: animation values are read only inside draw/layer lambdas, so the pill redraws each
-    // frame without recomposing the whole bar (same timings, colours and shapes as v22).
-    var phase1: () -> Float = { 0f }
-    var phase2: () -> Float = { 0f }
-    var spin: () -> Float = { 0f }
-    // v26: the glow only animates while the bubble is on screen (paused when hidden or static preview).
-    if (bubbleVisible && !staticPreview) {
-        val infiniteTransition = rememberInfiniteTransition(label = "compact_pill_glow_anim")
+    // v23+: animation values are read only inside draw/layer lambdas (zero per-frame recompositions)
+    // and driven by wall-clock withFrameNanos so the Mini pill animates even with Reduce animations on.
+    val animatePill = bubbleVisible && !staticPreview
+    val elapsedMs = rememberWallClockElapsedMs(active = animatePill, lowPower = lowPower)
+    val phase1: () -> Float
+    val phase2: () -> Float
+    val spin: () -> Float
+    if (animatePill) {
         if (lowPower) {
-            val animPhase1 = infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 4000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "phase1"
-            )
-            phase1 = { animPhase1.value }
-            phase2 = { (animPhase1.value + 0.35f) % 1f }
-            spin = if (processing) ({ animPhase1.value * 360f }) else ({ 0f })
+            phase1 = { wallClockRestartFraction(elapsedMs(), 4000L) }
+            phase2 = { (wallClockRestartFraction(elapsedMs(), 4000L) + 0.35f) % 1f }
+            spin = if (processing) ({ wallClockRestartFraction(elapsedMs(), 4000L) * 360f }) else ({ 0f })
         } else {
-            val animPhase1 = infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 2800, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "phase1"
-            )
-            val animPhase2 = infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 4200, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "phase2"
-            )
-            val animSpin = infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(tween(2500, easing = LinearEasing), RepeatMode.Restart),
-                label = "spin"
-            )
-            phase1 = { animPhase1.value }
-            phase2 = { animPhase2.value }
-            spin = { animSpin.value }
+            phase1 = { wallClockRestartFraction(elapsedMs(), 2800L) }
+            phase2 = { wallClockRestartFraction(elapsedMs(), 4200L) }
+            spin = { wallClockRestartFraction(elapsedMs(), 2500L) * 360f }
         }
+    } else {
+        phase1 = { 0f }
+        phase2 = { 0f }
+        spin = { 0f }
     }
 
     // Same amplitude/brightness formulas as v22, evaluated per frame in the draw phase.

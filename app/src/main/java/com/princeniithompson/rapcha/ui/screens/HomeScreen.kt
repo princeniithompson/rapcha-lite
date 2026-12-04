@@ -94,6 +94,7 @@ import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.HomeCarouselPolicy
 import com.princeniithompson.rapcha.ui.components.FloatingDictationPopup
+import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
 import com.princeniithompson.rapcha.ui.components.overlay.CompactRecordingBar
 import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowOverlayPill
 import com.princeniithompson.rapcha.ui.components.overlay.rememberDynamicAuroraPalette
@@ -127,7 +128,8 @@ fun HomeScreen(
     apiKeyMissingOrInvalid: Boolean = false,
     isProvisioningKey: Boolean = false,
     onConnectApiKey: () -> Unit = {},
-    onOpenVoiceReview: (String?) -> Unit = {}
+    onOpenVoiceReview: (String?) -> Unit = {},
+    drawerAlertCount: Int = 0
 ) {
     val context = LocalContext.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -149,16 +151,11 @@ fun HomeScreen(
                 .padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center
         ) {
-            IconButton(
+            HamburgerMenuButton(
+                alertCount = drawerAlertCount,
                 onClick = onOpenMenu,
                 modifier = Modifier.align(Alignment.CenterStart)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Menu,
-                    contentDescription = "Open Settings Menu",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
