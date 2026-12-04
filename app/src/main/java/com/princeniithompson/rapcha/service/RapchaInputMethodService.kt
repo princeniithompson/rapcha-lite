@@ -60,6 +60,30 @@ class RapchaInputMethodService : InputMethodService() {
                 false
             }
         }
+
+        /**
+         * Magnifier (Telescope)-only atomic replace through the companion IME input connection:
+         * selects all text inside a batch edit and replaces it in one commitText so note apps
+         * register a genuine keyboard edit and never see an empty note.
+         */
+        fun replaceAllText(text: String): Boolean? {
+            if (text.isBlank()) return false
+            val ime = instance ?: return null
+            if (!ime.currentInputStarted) return null
+            return try {
+                val ic = ime.currentInputConnection ?: return null
+                ic.beginBatchEdit()
+                try {
+                    ic.performContextMenuAction(android.R.id.selectAll)
+                    ic.commitText(text, 1)
+                } finally {
+                    ic.endBatchEdit()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "RapchaIME replaceAllText failed: ${e.message}", e)
+                false
+            }
+        }
     }
 
     override fun onCreate() {

@@ -16,6 +16,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
+ * Atomic live snapshot of the system `TYPE_INPUT_METHOD` window bounds on screen.
+ * Unlike [FloatingBubbleManager.isKeyboardVisible], this is never held true by an active
+ * recording session when the keyboard hides or switches into a compact floating toolbar.
+ */
+data class ImeWindowState(
+    val isVisible: Boolean = false,
+    val leftPx: Int = 0,
+    val topPx: Int = 0,
+    val rightPx: Int = 0,
+    val bottomPx: Int = 0
+) {
+    val widthPx: Int get() = (rightPx - leftPx).coerceAtLeast(0)
+    val heightPx: Int get() = (bottomPx - topPx).coerceAtLeast(0)
+}
+
+/**
  * Coordinates communication between:
  * - The UI / Settings
  * - RapchaAccessibilityService (detects text field focus & injects text)
@@ -28,12 +44,23 @@ object FloatingBubbleManager {
     const val KEY_BUBBLE_CHROME = "bubble_chrome_style"
     private const val KEY_BUBBLE_ENABLED = "bubble_enabled"
     private const val KEY_ALWAYS_ON_SCREEN = "bubble_always_on_screen"
+    private const val KEY_PIXEL_GLOW_START_ABOVE_KEYBOARD = "pixel_glow_start_above_keyboard"
 
     private val _isBubbleEnabled = MutableStateFlow(false)
     val isBubbleEnabled: StateFlow<Boolean> = _isBubbleEnabled.asStateFlow()
 
     private val _isAlwaysOnScreen = MutableStateFlow(false)
     val isAlwaysOnScreen: StateFlow<Boolean> = _isAlwaysOnScreen.asStateFlow()
+
+    private val _pixelGlowStartAboveKeyboard = MutableStateFlow(true)
+    /**
+     * Pixel Glow only: when ON (default), every new dictation session opens Pixel Glow
+     * centered directly above the keyboard regardless of where it was dragged previously.
+     * When OFF, Pixel Glow reopens at the exact position where the user last left it.
+     */
+    val pixelGlowStartAboveKeyboard: StateFlow<Boolean> = _pixelGlowStartAboveKeyboard.asStateFlow()
+    @Volatile
+    private var pixelGlowStartAboveKeyboardLoaded = false
 
     private val _isAccessibilityConnected = MutableStateFlow(false)
     val isAccessibilityConnected: StateFlow<Boolean> = _isAccessibilityConnected.asStateFlow()
@@ -47,8 +74,28 @@ object FloatingBubbleManager {
     private val _isKeyboardVisible = MutableStateFlow(false)
     val isKeyboardVisible: StateFlow<Boolean> = _isKeyboardVisible.asStateFlow()
 
+    private val _isImeActuallyVisible = MutableStateFlow(false)
+    /**
+     * True strictly while an actual system IME window (`TYPE_INPUT_METHOD`) is visible on screen.
+     * Unlike [isKeyboardVisible], this is never held true by an active recording session when
+     * the user dismisses the keyboard or switches to another app.
+     */
+    val isImeActuallyVisible: StateFlow<Boolean> = _isImeActuallyVisible.asStateFlow()
+
+    private val _imeWindowState = MutableStateFlow(ImeWindowState())
+    /**
+     * Atomic live IME window bounds (`isVisible`, `leftPx`, `topPx`, `rightPx`, `bottomPx`).
+     * Always updated in a single emission so full-keyboard docking and compact-IME avoidance
+     * never race between visibility and bounds.
+     */
+    val imeWindowState: StateFlow<ImeWindowState> = _imeWindowState.asStateFlow()
+
     private val _imeTopPx = MutableStateFlow(0)
     val imeTopPx: StateFlow<Int> = _imeTopPx.asStateFlow()
+
+    @Volatile
+    var lastKnownKeyboardTopPx: Int = 0
+        private set
 
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
@@ -116,6 +163,8 @@ object FloatingBubbleManager {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _isBubbleEnabled.value = prefs.getBoolean(KEY_BUBBLE_ENABLED, false)
         _isAlwaysOnScreen.value = prefs.getBoolean(KEY_ALWAYS_ON_SCREEN, false)
+        _pixelGlowStartAboveKeyboard.value = prefs.getBoolean(KEY_PIXEL_GLOW_START_ABOVE_KEYBOARD, true)
+        pixelGlowStartAboveKeyboardLoaded = true
         loadBubbleChrome(context)
         initialized = true
         checkPermissions(context)
@@ -183,6 +232,28 @@ object FloatingBubbleManager {
             .putBoolean(KEY_ALWAYS_ON_SCREEN, enabled)
             .apply()
         FloatingBubbleService.instance?.onAlwaysOnScreenChanged(enabled)
+    }
+
+    fun isPixelGlowStartAboveKeyboardSync(context: Context): Boolean {
+        if (pixelGlowStartAboveKeyboardLoaded) return _pixelGlowStartAboveKeyboard.value
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val stored = prefs.getBoolean(KEY_PIXEL_GLOW_START_ABOVE_KEYBOARD, true)
+            _pixelGlowStartAboveKeyboard.value = stored
+            pixelGlowStartAboveKeyboardLoaded = true
+            stored
+        } catch (_: Throwable) {
+            _pixelGlowStartAboveKeyboard.value
+        }
+    }
+
+    fun setPixelGlowStartAboveKeyboard(context: Context, enabled: Boolean) {
+        pixelGlowStartAboveKeyboardLoaded = true
+        _pixelGlowStartAboveKeyboard.value = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PIXEL_GLOW_START_ABOVE_KEYBOARD, enabled)
+            .apply()
     }
 
     fun startEnabledBubble(context: Context, source: String = "start_enabled") {
@@ -408,8 +479,39 @@ object FloatingBubbleManager {
 
     fun notifyKeyboardBounds(imeTopPx: Int) {
         val sanitized = imeTopPx.coerceAtLeast(0)
+        if (sanitized > 0 && lastKnownKeyboardTopPx == 0) {
+            lastKnownKeyboardTopPx = sanitized
+        }
         if (_imeTopPx.value != sanitized) {
             _imeTopPx.value = sanitized
+        }
+    }
+
+    fun notifyImeWindowState(state: ImeWindowState) {
+        if (state.isVisible && state.topPx > 0 && state.bottomPx > state.topPx &&
+            state.heightPx >= (state.bottomPx * 0.20f).toInt()
+        ) {
+            lastKnownKeyboardTopPx = state.topPx
+        }
+        if (_imeWindowState.value != state) {
+            _imeWindowState.value = state
+            Log.d(
+                TAG,
+                "notifyImeWindowState: visible=${state.isVisible} rect=[${state.leftPx},${state.topPx},${state.rightPx},${state.bottomPx}] h=${state.heightPx}"
+            )
+        }
+        if (_isImeActuallyVisible.value != state.isVisible) {
+            _isImeActuallyVisible.value = state.isVisible
+        }
+    }
+
+    fun notifyImeWindowPresent(present: Boolean) {
+        if (!present && _imeWindowState.value.isVisible) {
+            _imeWindowState.value = ImeWindowState()
+        }
+        if (_isImeActuallyVisible.value != present) {
+            _isImeActuallyVisible.value = present
+            Log.d(TAG, "notifyImeWindowPresent: $present")
         }
     }
 
@@ -419,6 +521,8 @@ object FloatingBubbleManager {
         } else if (!visible && _isKeyboardVisible.value) {
             noteBubbleHideSignal()
             _imeTopPx.value = 0
+            _isImeActuallyVisible.value = false
+            _imeWindowState.value = ImeWindowState()
         }
         _isKeyboardVisible.value = visible
         Log.d(TAG, "notifyKeyboardVisibility: $visible")

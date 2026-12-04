@@ -65,6 +65,28 @@ data class DictationTelemetryEvent(
     val postEndFrames: String = "none"
 )
 
+data class GlowStateLogEntry(
+    val timestampMs: Long,
+    val state: String,
+    val level: Float,
+    val noiseFloor: Float
+)
+
+data class GlowHeartbeatLogEntry(
+    val timestampMs: Long,
+    val state: String,
+    val level: Float,
+    val noiseFloorDb: Float,
+    val energy: Float,
+    val frameCount: Long,
+    val minH5s: Float,
+    val maxH5s: Float,
+    val frozen: Boolean,
+    val levelDb: Float = -96f,
+    val timeSinceStartSec: Float = 0f,
+    val firstReactionLatencyMs: Long = -1L
+)
+
 data class DictationTelemetrySnapshot(
     val totalSessions: Int = 0,
     val liveOkCount: Int = 0,
@@ -96,10 +118,17 @@ object DictationTelemetryRepository {
     private const val KEY_EVENTS = "events_ring_json"
     private const val KEY_LAST_UPDATED = "last_updated_ms"
 
+    private const val KEY_GLOW_STATES = "glow_states_ring_json"
+    private const val KEY_GLOW_HEARTBEATS = "glow_heartbeats_ring_json"
+
     const val MAX_EVENTS = 150
+    private const val MAX_GLOW_STATES = 60
+    private const val MAX_GLOW_HEARTBEATS = 60
 
     private val lock = Any()
     private var prefs: SharedPreferences? = null
+    private val glowStateRing = ArrayDeque<GlowStateLogEntry>(MAX_GLOW_STATES)
+    private val glowHeartbeatRing = ArrayDeque<GlowHeartbeatLogEntry>(MAX_GLOW_HEARTBEATS)
 
     private val _snapshot = MutableStateFlow(DictationTelemetrySnapshot())
     val snapshot: StateFlow<DictationTelemetrySnapshot> = _snapshot.asStateFlow()
@@ -149,6 +178,50 @@ object DictationTelemetryRepository {
         }
     }
 
+    fun recordGlowState(
+        context: Context?,
+        state: String,
+        level: Float,
+        noiseFloor: Float,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        synchronized(lock) {
+            if (prefs == null && context != null) {
+                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                loadLocked()
+            }
+            glowStateRing.addFirst(
+                GlowStateLogEntry(
+                    timestampMs = timestampMs,
+                    state = state,
+                    level = level,
+                    noiseFloor = noiseFloor
+                )
+            )
+            while (glowStateRing.size > MAX_GLOW_STATES) {
+                glowStateRing.removeLast()
+            }
+            persistGlowStatesLocked()
+        }
+    }
+
+    fun recordGlowHeartbeat(
+        context: Context?,
+        entry: GlowHeartbeatLogEntry
+    ) {
+        synchronized(lock) {
+            if (prefs == null && context != null) {
+                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                loadLocked()
+            }
+            glowHeartbeatRing.addFirst(entry)
+            while (glowHeartbeatRing.size > MAX_GLOW_HEARTBEATS) {
+                glowHeartbeatRing.removeLast()
+            }
+            persistGlowHeartbeatsLocked()
+        }
+    }
+
     fun clearAll(context: Context? = null) {
         synchronized(lock) {
             if (prefs == null && context != null) {
@@ -156,6 +229,8 @@ object DictationTelemetryRepository {
             }
             val empty = DictationTelemetrySnapshot()
             _snapshot.value = empty
+            glowStateRing.clear()
+            glowHeartbeatRing.clear()
             prefs?.edit()?.clear()?.apply()
             context?.let { cleanupExportCache(it) }
         }
@@ -236,6 +311,57 @@ object DictationTelemetryRepository {
                             "tail=${e.tailMs}ms live=${e.liveMs}ms(budget=${e.liveTimeoutBudgetMs}ms) enc=${e.encodeMs}ms batch=${e.batchMs}ms total=${e.totalMs}ms | " +
                             "rms=${e.rmsMean}/${e.rmsMax} | ws_q=${e.wsQueueAtEndBytes}->${e.wsQueueAtDoneBytes}B interim_age=${e.lastInterimAgeMs}ms post_end=${e.postEndFrames} | " +
                             "batch_http=${e.batchHttpCode}(try=${e.batchAttempts}) mime=${e.batchMime} bytes=${e.batchBytes}"
+                    )
+                }
+            }
+
+            val glowCopy = synchronized(lock) { glowStateRing.toList() }
+            if (glowCopy.isNotEmpty()) {
+                appendLine()
+                appendLine("--- GLOW STATE TRANSITIONS (NEWEST FIRST, MAX $MAX_GLOW_STATES) ---")
+                val glowTs = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+                glowCopy.forEachIndexed { idx, g ->
+                    appendLine(
+                        String.format(
+                            Locale.US,
+                            "[%d] %s | state=%s | x=%.3f | floorDb=%.1fdB",
+                            idx + 1,
+                            glowTs.format(Date(g.timestampMs)),
+                            g.state,
+                            g.level,
+                            g.noiseFloor
+                        )
+                    )
+                }
+            }
+
+            val heartbeatCopy = synchronized(lock) { glowHeartbeatRing.toList() }
+            if (heartbeatCopy.isNotEmpty()) {
+                appendLine()
+                appendLine("--- GLOW 1HZ DIAGNOSTICS (NEWEST FIRST, MAX $MAX_GLOW_HEARTBEATS) ---")
+                val hbTs = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+                heartbeatCopy.forEachIndexed { idx, hb ->
+                    val status = if (hb.frozen) "FROZEN" else "OK"
+                    val span = (hb.maxH5s - hb.minH5s).coerceAtLeast(0f)
+                    val latencyStr = if (hb.firstReactionLatencyMs >= 0L) "${hb.firstReactionLatencyMs}ms" else "pending"
+                    appendLine(
+                        String.format(
+                            Locale.US,
+                            "[%d] %s | t=%.1fs | state=%s | level=%.1fdB | floor=%.1fdB | energy=%.3f | firstReact=%s | frames=%d | h5s=[%.3f..%.3f] (span=%.3f) | %s",
+                            idx + 1,
+                            hbTs.format(Date(hb.timestampMs)),
+                            hb.timeSinceStartSec,
+                            hb.state,
+                            hb.levelDb,
+                            hb.noiseFloorDb,
+                            hb.energy,
+                            latencyStr,
+                            hb.frameCount,
+                            hb.minH5s,
+                            hb.maxH5s,
+                            span,
+                            status
+                        )
                     )
                 }
             }
@@ -336,6 +462,58 @@ object DictationTelemetryRepository {
             }
         }
 
+        glowStateRing.clear()
+        val rawGlows = sp.getString(KEY_GLOW_STATES, null)
+        if (!rawGlows.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(rawGlows)
+                for (i in 0 until minOf(arr.length(), MAX_GLOW_STATES)) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val stateName = o.optString("state", "")
+                    if (stateName.isNotEmpty()) {
+                        glowStateRing.addLast(
+                            GlowStateLogEntry(
+                                timestampMs = o.optLong("ts", 0L),
+                                state = stateName,
+                                level = o.optDouble("lvl", 0.0).toFloat(),
+                                noiseFloor = o.optDouble("floor", 0.0).toFloat()
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        glowHeartbeatRing.clear()
+        val rawHeartbeats = sp.getString(KEY_GLOW_HEARTBEATS, null)
+        if (!rawHeartbeats.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(rawHeartbeats)
+                for (i in 0 until minOf(arr.length(), MAX_GLOW_HEARTBEATS)) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val stateName = o.optString("state", "")
+                    if (stateName.isNotEmpty()) {
+                        glowHeartbeatRing.addLast(
+                            GlowHeartbeatLogEntry(
+                                timestampMs = o.optLong("ts", 0L),
+                                state = stateName,
+                                level = o.optDouble("lvl", 0.0).toFloat(),
+                                noiseFloorDb = o.optDouble("floor", 0.0).toFloat(),
+                                energy = o.optDouble("energy", 0.0).toFloat(),
+                                frameCount = o.optLong("frames", 0L),
+                                minH5s = o.optDouble("minH", 0.0).toFloat(),
+                                maxH5s = o.optDouble("maxH", 0.0).toFloat(),
+                                frozen = o.optBoolean("frozen", false),
+                                levelDb = o.optDouble("lvlDb", -96.0).toFloat(),
+                                timeSinceStartSec = o.optDouble("tStart", 0.0).toFloat(),
+                                firstReactionLatencyMs = o.optLong("firstReactMs", -1L)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
         _snapshot.value = DictationTelemetrySnapshot(
             totalSessions = sp.getInt(KEY_TOTAL, 0),
             liveOkCount = sp.getInt(KEY_LIVE_OK, 0),
@@ -347,6 +525,46 @@ object DictationTelemetryRepository {
             recentEvents = events,
             lastUpdatedMs = sp.getLong(KEY_LAST_UPDATED, 0L)
         )
+    }
+
+    private fun persistGlowStatesLocked() {
+        val sp = prefs ?: return
+        val arr = JSONArray()
+        glowStateRing.take(MAX_GLOW_STATES).forEach { g ->
+            arr.put(
+                JSONObject().apply {
+                    put("ts", g.timestampMs)
+                    put("state", g.state)
+                    put("lvl", g.level.toDouble())
+                    put("floor", g.noiseFloor.toDouble())
+                }
+            )
+        }
+        sp.edit().putString(KEY_GLOW_STATES, arr.toString()).apply()
+    }
+
+    private fun persistGlowHeartbeatsLocked() {
+        val sp = prefs ?: return
+        val arr = JSONArray()
+        glowHeartbeatRing.take(MAX_GLOW_HEARTBEATS).forEach { hb ->
+            arr.put(
+                JSONObject().apply {
+                    put("ts", hb.timestampMs)
+                    put("state", hb.state)
+                    put("lvl", hb.level.toDouble())
+                    put("floor", hb.noiseFloorDb.toDouble())
+                    put("energy", hb.energy.toDouble())
+                    put("frames", hb.frameCount)
+                    put("minH", hb.minH5s.toDouble())
+                    put("maxH", hb.maxH5s.toDouble())
+                    put("frozen", hb.frozen)
+                    put("lvlDb", hb.levelDb.toDouble())
+                    put("tStart", hb.timeSinceStartSec.toDouble())
+                    put("firstReactMs", hb.firstReactionLatencyMs)
+                }
+            )
+        }
+        sp.edit().putString(KEY_GLOW_HEARTBEATS, arr.toString()).apply()
     }
 
     private fun persistAndEmitLocked(snapshot: DictationTelemetrySnapshot) {

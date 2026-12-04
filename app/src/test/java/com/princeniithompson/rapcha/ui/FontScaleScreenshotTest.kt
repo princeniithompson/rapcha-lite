@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -30,6 +31,7 @@ import com.princeniithompson.rapcha.data.DictationStats
 import com.princeniithompson.rapcha.data.RecentDictations
 import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
 import com.princeniithompson.rapcha.service.floating.FloatingOverlayContent
+import com.princeniithompson.rapcha.service.floating.HomeCarouselPolicy
 import com.princeniithompson.rapcha.ui.screens.HomeScreen
 import com.princeniithompson.rapcha.ui.screens.onboarding.OnboardingSandboxScreen
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
@@ -191,8 +193,18 @@ class FontScaleScreenshotTest {
     }
 
     @Test
+    fun home_pixel_glow_page_tapping_card_marks_it_active() {
+        var chosen: BubbleChromeStyle? = null
+        home(1.0f, BubbleChromeStyle.ORIGINAL, page = HomeCarouselPolicy.PAGE_PIXEL_GLOW_BUBBLE) { chosen = it }
+        rule.onNodeWithTag("bubble_page_pixel_glow").assertIsDisplayed().performClick()
+        assertEquals(BubbleChromeStyle.PIXEL_GLOW, chosen)
+        rule.onNodeWithTag("bubble_page_pixel_glow").assertIsSelected()
+        rule.onNodeWithTag("bubble_active_pixel_glow", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
     fun home_stats_pages_font_1_6() {
-        home(1.6f, BubbleChromeStyle.ORIGINAL, page = 2)
+        home(1.6f, BubbleChromeStyle.ORIGINAL, page = HomeCarouselPolicy.PAGE_WORDS_SPOKEN)
         rule.onNodeWithText("1,240", substring = true).assertIsDisplayed()
         rule.onRoot().captureRoboImage("$shots/home_stats_words_font_1.6.png")
     }
@@ -297,5 +309,38 @@ class FontScaleScreenshotTest {
         }
         rule.onNodeWithText("Hello this is the original bubble", substring = true).assertIsDisplayed()
         rule.onRoot().captureRoboImage("$shots/overlay_words_font_2.0.png")
+    }
+
+    @Test
+    fun overlay_pixel_glow_pill_renders_and_wires_buttons() {
+        var cancelled = false
+        var completed = false
+        show(1.0f) {
+            Box {
+                FloatingOverlayContent(
+                    recording = true,
+                    pendingFinalizing = false,
+                    isExpanded = true,
+                    isShrunk = false,
+                    isSnappedToRight = false,
+                    elapsedSeconds = 12,
+                    audioAmplitude = 0.65f,
+                    chrome = BubbleChromeStyle.PIXEL_GLOW,
+                    isDockedAboveKeyboard = true,
+                    onRingClick = {},
+                    onCancelClick = { cancelled = true },
+                    onCompleteClick = { completed = true },
+                    onLongPressBubble = {},
+                    onDragStart = {},
+                    onDrag = { _, _ -> },
+                    onDragEnd = {}
+                )
+            }
+        }
+        rule.onNodeWithTag("pixel_glow_pill").assertIsDisplayed()
+        rule.onNodeWithTag("pixel_glow_cancel_button").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("pixel_glow_complete_button").assertIsDisplayed().performClick()
+        assertEquals(true, cancelled)
+        assertEquals(true, completed)
     }
 }

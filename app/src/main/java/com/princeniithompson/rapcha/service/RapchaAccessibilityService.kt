@@ -192,7 +192,10 @@ open class RapchaAccessibilityService : AccessibilityService() {
                     lastFocusedEditableNode = null
                     lastEditableFocusElapsedMs = 0L
                     lastImeWindowPresent = false
+                    lastReportedImeWindowPresent = false
+                    lastReportedImeWindowState = ImeWindowState()
                     keyboardSettle.reset(false)
+                    FloatingBubbleManager.notifyImeWindowState(ImeWindowState())
                     if (lastReportedKeyboardVisible != false) {
                         lastReportedKeyboardVisible = false
                         FloatingBubbleManager.notifyKeyboardVisibility(false)
@@ -305,13 +308,22 @@ open class RapchaAccessibilityService : AccessibilityService() {
     }
 
     private var lastReportedKeyboardVisible: Boolean? = null
+    private var lastReportedImeWindowPresent: Boolean? = null
+    private var lastReportedImeWindowState: ImeWindowState? = null
     private var enabledImePackages: Set<String> = emptySet()
     private var enabledImePackagesAt = 0L
 
+    @Volatile
+    private var multiSelectScrollListener: (() -> Unit)? = null
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        lastEventElapsedMs = SystemClock.elapsedRealtime()
         val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            multiSelectScrollListener?.invoke()
+            return
+        }
+        lastEventElapsedMs = SystemClock.elapsedRealtime()
         val pkg = event.packageName?.toString()
         val cls = event.className?.toString()
         val title = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -408,8 +420,13 @@ open class RapchaAccessibilityService : AccessibilityService() {
                 lastFocusedEditableNode = null
                 lastEditableFocusElapsedMs = 0L
                 lastImeWindowPresent = false
+                lastReportedImeWindowPresent = false
+                lastReportedImeWindowState = ImeWindowState()
                 lastReportedImeTopPx = 0
                 keyboardSettle.reset(false)
+                mainHandler.post {
+                    FloatingBubbleManager.notifyImeWindowState(ImeWindowState())
+                }
                 if (lastReportedKeyboardVisible != false) {
                     lastReportedKeyboardVisible = false
                     mainHandler.post {
@@ -432,8 +449,15 @@ open class RapchaAccessibilityService : AccessibilityService() {
                 emptyList()
             }
 
+            val minImeSizePx = (com.princeniithompson.rapcha.service.floating.BubbleChromeGeometry.PIXEL_GLOW_COMPACT_IME_MIN_HEIGHT_DP *
+                resources.displayMetrics.density).toInt().coerceAtLeast(1)
             var isImeWindowPresent = false
+            var hasValidPixelGlowImeRect = false
             var imeTopPx = 0
+            var pgImeLeftPx = Int.MAX_VALUE
+            var pgImeTopPx = Int.MAX_VALUE
+            var pgImeRightPx = 0
+            var pgImeBottomPx = 0
             val appWindows = ArrayList<ForegroundAppPicker.AppWindow>(currentWindows.size)
             for (window in currentWindows) {
                 val wType = try {
@@ -453,6 +477,13 @@ open class RapchaAccessibilityService : AccessibilityService() {
                         isImeWindowPresent = true
                         if (bounds.top > 0 && (imeTopPx == 0 || bounds.top < imeTopPx)) {
                             imeTopPx = bounds.top
+                        }
+                        if (bounds.width() >= minImeSizePx && bounds.height() >= minImeSizePx) {
+                            hasValidPixelGlowImeRect = true
+                            if (bounds.left < pgImeLeftPx) pgImeLeftPx = bounds.left
+                            if (bounds.top < pgImeTopPx) pgImeTopPx = bounds.top
+                            if (bounds.right > pgImeRightPx) pgImeRightPx = bounds.right
+                            if (bounds.bottom > pgImeBottomPx) pgImeBottomPx = bounds.bottom
                         }
                     }
                     continue
@@ -592,7 +623,7 @@ open class RapchaAccessibilityService : AccessibilityService() {
             )
 
             val resolvedImeTopPx = when {
-                settledVisible && isImeWindowPresent -> imeTopPx
+                isImeWindowPresent && imeTopPx > 0 -> imeTopPx
                 !settledVisible -> 0
                 else -> lastReportedImeTopPx
             }
@@ -601,13 +632,37 @@ open class RapchaAccessibilityService : AccessibilityService() {
                 lastReportedImeTopPx = resolvedImeTopPx
             }
 
+            val currentImeWindowState = if (
+                hasValidPixelGlowImeRect &&
+                pgImeTopPx != Int.MAX_VALUE &&
+                pgImeBottomPx > pgImeTopPx
+            ) {
+                ImeWindowState(
+                    isVisible = true,
+                    leftPx = if (pgImeLeftPx == Int.MAX_VALUE) 0 else pgImeLeftPx.coerceAtLeast(0),
+                    topPx = pgImeTopPx.coerceAtLeast(0),
+                    rightPx = pgImeRightPx.coerceAtLeast(0),
+                    bottomPx = pgImeBottomPx.coerceAtLeast(0)
+                )
+            } else {
+                ImeWindowState()
+            }
+            val imeStateChanged = lastReportedImeWindowState != currentImeWindowState
+            if (imeStateChanged) {
+                lastReportedImeWindowState = currentImeWindowState
+            }
+            val imeWindowChanged = lastReportedImeWindowPresent != isImeWindowPresent
+            if (imeWindowChanged) {
+                lastReportedImeWindowPresent = isImeWindowPresent
+            }
+
             val previousVisible = lastReportedKeyboardVisible
             val visibilityChanged = previousVisible != settledVisible
             if (visibilityChanged) {
                 lastReportedKeyboardVisible = settledVisible
                 Log.d(
                     TAG,
-                    "Keyboard visibility settled -> $settledVisible (ime=$isImeWindowPresent top=$resolvedImeTopPx)"
+                    "Keyboard visibility settled -> $settledVisible (ime=$isImeWindowPresent top=$resolvedImeTopPx h=${currentImeWindowState.heightPx})"
                 )
                 if (settledVisible) {
                     BubbleHealthLog.recordShowOpportunity(
@@ -616,10 +671,16 @@ open class RapchaAccessibilityService : AccessibilityService() {
                     )
                 }
             }
-            if (visibilityChanged || boundsChanged) {
+            if (visibilityChanged || boundsChanged || imeWindowChanged || imeStateChanged) {
                 mainHandler.post {
                     if (boundsChanged) {
                         FloatingBubbleManager.notifyKeyboardBounds(resolvedImeTopPx)
+                    }
+                    if (imeStateChanged) {
+                        FloatingBubbleManager.notifyImeWindowState(currentImeWindowState)
+                    }
+                    if (imeWindowChanged) {
+                        FloatingBubbleManager.notifyImeWindowPresent(isImeWindowPresent)
                     }
                     if (visibilityChanged) {
                         FloatingBubbleManager.notifyKeyboardVisibility(settledVisible)
@@ -638,7 +699,7 @@ open class RapchaAccessibilityService : AccessibilityService() {
             }
 
             val shouldScheduleOneShotWatch = hasWindowEvent &&
-                (wasImePresent || isImeWindowPresent || focusedEditableConfirmed || previousVisible == true || previousVisible != settledVisible)
+                (wasImePresent || isImeWindowPresent || focusedEditableConfirmed || previousVisible == true || previousVisible != settledVisible || imeWindowChanged || imeStateChanged)
             if (shouldScheduleOneShotWatch) {
                 mainHandler.post {
                     scheduleKeyboardWatch()
@@ -813,6 +874,7 @@ open class RapchaAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        multiSelectScrollListener = null
         teardownConnectionState(clearEvalWorker = true)
         lastFocusedEditableNode = null
         Log.d(TAG, "RapchaAccessibilityService destroyed")
@@ -1304,6 +1366,309 @@ open class RapchaAccessibilityService : AccessibilityService() {
         return false
     }
 
+    sealed interface TelescopeReplaceResult {
+        data class Replaced(
+            val originalText: String,
+            val injectedText: String,
+            val targetPackage: String
+        ) : TelescopeReplaceResult
+        object FieldWasEmpty : TelescopeReplaceResult
+        object NoTargetField : TelescopeReplaceResult
+        data class Failed(val reason: String) : TelescopeReplaceResult
+    }
+
+    sealed interface TelescopeRestoreResult {
+        object Restored : TelescopeRestoreResult
+        data class WrongApp(val expectedPackage: String, val actualPackage: String) : TelescopeRestoreResult
+        object NoTargetField : TelescopeRestoreResult
+        data class Failed(val reason: String) : TelescopeRestoreResult
+    }
+
+    /**
+     * Magnifier (Telescope)-only atomic field replacement using the exact same Method ABC keyboard
+     * pipeline as voice typing (P1 AccessibilityInputConnection -> P2 Companion IME -> P3 node write):
+     * - Snapshots the live text in the focused field first (for Undo).
+     * - Selects all existing text and replaces it in a single keyboard `commitText` (never clearing
+     *   to empty first!), so Google Keep and Samsung Notes mark the note dirty/saved permanently
+     *   and never revert on Back or trigger "Empty note discarded".
+     * - If the active field is empty, returns [TelescopeReplaceResult.FieldWasEmpty] so callers
+     *   delegate cleanly to the normal insert path.
+     */
+    open suspend fun replaceFocusedFieldForTelescope(newText: String): TelescopeReplaceResult {
+        val cleaned = newText.trim()
+        if (cleaned.isEmpty()) {
+            return TelescopeReplaceResult.Failed("Replacement text is blank")
+        }
+
+        val targetNode = getActiveEditableNode()
+        if (targetNode != null) {
+            try {
+                targetNode.refresh()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Telescope replace refresh threw: ${e.message}")
+            }
+        }
+
+        val nodeOriginalText = targetNode?.let { extractGenuineText(it) }.orEmpty()
+        val liveInputText = readLiveTextFromAccessibilityInputConnection()
+        val originalText = when {
+            !liveInputText.isNullOrBlank() -> liveInputText
+            nodeOriginalText.isNotBlank() -> nodeOriginalText
+            else -> ""
+        }
+        val targetPkg = try {
+            targetNode?.packageName?.toString()
+                ?: getActivePackageName()
+                ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+
+        if (targetNode == null && liveInputText == null) {
+            return TelescopeReplaceResult.NoTargetField
+        }
+        if (originalText.isEmpty()) {
+            return TelescopeReplaceResult.FieldWasEmpty
+        }
+
+        // Priority 1 (Method ABC): API 33+ AccessibilityInputConnection atomic select + commitText
+        val p1 = replaceWithAccessibilityInputConnection(
+            newText = cleaned,
+            knownFullLength = originalText.length
+        )
+        if (p1 == true) {
+            Log.i(TAG, "Telescope P1 replace succeeded (pkg=$targetPkg, oldLen=${originalText.length}, newLen=${cleaned.length})")
+            return TelescopeReplaceResult.Replaced(
+                originalText = originalText,
+                injectedText = cleaned,
+                targetPackage = targetPkg
+            )
+        }
+
+        // Priority 2 (Method ABC): Companion IME atomic selectAll + commitText
+        val p2 = if (p1 == null) replaceWithCompanionIme(cleaned) else null
+        if (p2 == true) {
+            Log.i(TAG, "Telescope P2 replace succeeded (pkg=$targetPkg, oldLen=${originalText.length}, newLen=${cleaned.length})")
+            return TelescopeReplaceResult.Replaced(
+                originalText = originalText,
+                injectedText = cleaned,
+                targetPackage = targetPkg
+            )
+        }
+
+        // Priority 3 (Android <= 12 fallback): Non-empty two-step ACTION_SET_TEXT
+        if (targetNode != null) {
+            val replaced = writeReplacementAndVerify(targetNode, cleaned)
+            if (replaced) {
+                Log.i(TAG, "Telescope P3 replace succeeded (pkg=$targetPkg, oldLen=${originalText.length}, newLen=${cleaned.length})")
+                return TelescopeReplaceResult.Replaced(
+                    originalText = originalText,
+                    injectedText = cleaned,
+                    targetPackage = targetPkg
+                )
+            }
+        }
+
+        Log.w(TAG, "Telescope replace failed across P1/P2/P3 (pkg=$targetPkg)")
+        return TelescopeReplaceResult.Failed("Focused field did not accept replacement text")
+    }
+
+    /**
+     * Magnifier (Telescope)-only Undo restoration using the exact same Method ABC keyboard pipeline
+     * (P1 -> P2 -> P3) so Google Keep / Samsung Notes also persist the restored original text.
+     * Verifies the user is still in [expectedPackage] so Undo can never overwrite another app.
+     */
+    open suspend fun restoreOriginalTextForTelescope(
+        originalText: String,
+        expectedPackage: String
+    ): TelescopeRestoreResult {
+        if (originalText.isBlank()) {
+            return TelescopeRestoreResult.Failed("Original text is blank")
+        }
+
+        val targetNode = getActiveEditableNode()
+        if (targetNode != null) {
+            try {
+                targetNode.refresh()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Telescope undo refresh threw: ${e.message}")
+            }
+        }
+
+        val currentPkg = try {
+            targetNode?.packageName?.toString()
+                ?: getActivePackageName()
+                ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+        if (expectedPackage.isNotBlank() && currentPkg.isNotBlank() && currentPkg != expectedPackage) {
+            Log.w(TAG, "Telescope undo blocked: switched app from $expectedPackage to $currentPkg")
+            return TelescopeRestoreResult.WrongApp(
+                expectedPackage = expectedPackage,
+                actualPackage = currentPkg
+            )
+        }
+
+        val liveCurrentText = readLiveTextFromAccessibilityInputConnection()
+        val nodeCurrentText = targetNode?.let { extractGenuineText(it) }.orEmpty()
+        if (targetNode == null && liveCurrentText == null) {
+            return TelescopeRestoreResult.NoTargetField
+        }
+        val currentLen = (liveCurrentText ?: nodeCurrentText).length
+
+        // Priority 1 (Method ABC): API 33+ AccessibilityInputConnection
+        val p1 = replaceWithAccessibilityInputConnection(
+            newText = originalText,
+            knownFullLength = currentLen
+        )
+        if (p1 == true) {
+            Log.i(TAG, "Telescope P1 undo restored original text (pkg=$currentPkg, len=${originalText.length})")
+            return TelescopeRestoreResult.Restored
+        }
+
+        // Priority 2 (Method ABC): Companion IME
+        val p2 = if (p1 == null) replaceWithCompanionIme(originalText) else null
+        if (p2 == true) {
+            Log.i(TAG, "Telescope P2 undo restored original text (pkg=$currentPkg, len=${originalText.length})")
+            return TelescopeRestoreResult.Restored
+        }
+
+        // Priority 3: Non-empty two-step ACTION_SET_TEXT fallback
+        if (targetNode != null) {
+            val restored = writeReplacementAndVerify(targetNode, originalText)
+            if (restored) {
+                Log.i(TAG, "Telescope P3 undo restored original text (pkg=$currentPkg, len=${originalText.length})")
+                return TelescopeRestoreResult.Restored
+            }
+        }
+
+        Log.w(TAG, "Telescope undo restore failed across P1/P2/P3 (pkg=$currentPkg)")
+        return TelescopeRestoreResult.Failed("Could not restore original text into field")
+    }
+
+    /**
+     * Reads the live text currently inside the active editor via P1 [AccessibilityInputConnection]
+     * (API 33+). Returns null when no input connection is bound.
+     */
+    protected open suspend fun readLiveTextFromAccessibilityInputConnection(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return withContext(Dispatchers.Main.immediate) {
+            try {
+                val connection = inputMethod?.currentInputConnection ?: return@withContext null
+                val surrounding = connection.getSurroundingText(8192, 8192, 0)
+                surrounding?.text?.toString()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Telescope P1 getSurroundingText failed: ${e.message}")
+                null
+            }
+        }
+    }
+
+    /**
+     * P1 (API 33+) atomic replacement through [AccessibilityInputConnection]:
+     * Selects the full existing range and replaces it in one keyboard `commitText(newText, 1, null)`
+     * call without ever clearing the field to empty. Returns null when P1 is unavailable.
+     */
+    protected open suspend fun replaceWithAccessibilityInputConnection(
+        newText: String,
+        knownFullLength: Int
+    ): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return withContext(Dispatchers.Main.immediate) {
+            var connectionBound = false
+            try {
+                val connection = inputMethod?.currentInputConnection ?: return@withContext null
+                connectionBound = true
+                // Prefer exact length from live surrounding text so setSelection(0, len) selects
+                // silently without flashing the OEM text-selection toolbar; fall back to selectAll
+                // if surrounding text was unavailable or truncated.
+                val surrounding = try {
+                    connection.getSurroundingText(8192, 8192, 0)
+                } catch (_: Throwable) {
+                    null
+                }
+                val liveLen = surrounding?.text?.length ?: -1
+                if (surrounding != null && surrounding.offset == 0 && liveLen in 1..15_999) {
+                    connection.setSelection(0, liveLen)
+                } else {
+                    connection.performContextMenuAction(android.R.id.selectAll)
+                }
+                connection.commitText(newText, 1, null)
+                Log.i(TAG, "Telescope P1 commitText replace invoked liveLen=$liveLen knownLen=$knownFullLength newLen=${newText.length}")
+                true
+            } catch (e: Throwable) {
+                if (connectionBound) {
+                    Log.w(TAG, "Telescope P1 replace threw: ${e.message}", e)
+                    false
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    protected open suspend fun replaceWithCompanionIme(newText: String): Boolean? {
+        if (!RapchaInputMethodService.isServiceActive) return null
+        return withContext(Dispatchers.Main.immediate) {
+            RapchaInputMethodService.replaceAllText(newText)
+        }
+    }
+
+    private suspend fun writeReplacementAndVerify(
+        targetNode: AccessibilityNodeInfo,
+        targetText: String
+    ): Boolean {
+        val textBefore = try { targetNode.text?.toString() ?: "" } catch (_: Throwable) { "" }
+        var wrote = FloatingTextInjector.replaceTextSafely(targetNode, targetText)
+        if (!wrote) {
+            try { targetNode.refresh() } catch (_: Throwable) {}
+            val textAfter = try { targetNode.text?.toString() ?: "" } catch (_: Throwable) {}
+            if (textAfter == textBefore) {
+                wrote = FloatingTextInjector.replaceTextSafely(targetNode, targetText)
+            }
+        }
+        if (!wrote) return false
+
+        val deadline = android.os.SystemClock.elapsedRealtime() + VERIFY_POLL_BUDGET_MS
+        while (true) {
+            try { targetNode.refresh() } catch (_: Throwable) {}
+            val refreshedRaw = try { targetNode.text?.toString() ?: "" } catch (_: Throwable) { "" }
+            val refreshedGenuine = try { extractGenuineText(targetNode) } catch (_: Throwable) { "" }
+            if (verifyReplacedTextLanded(targetText, refreshedRaw, refreshedGenuine, targetNode)) {
+                return true
+            }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now >= deadline) return false
+            delay(minOf(VERIFY_WAIT_MS, deadline - now))
+        }
+    }
+
+    private fun verifyReplacedTextLanded(
+        expectedText: String,
+        refreshedRaw: String,
+        refreshedGenuine: String,
+        targetNode: AccessibilityNodeInfo?
+    ): Boolean {
+        val trimmedExpected = expectedText.trim()
+        if (trimmedExpected.isEmpty()) return false
+        if (refreshedRaw == expectedText || refreshedGenuine == expectedText) return true
+        if (refreshedRaw.contains(trimmedExpected) || refreshedGenuine.contains(trimmedExpected)) return true
+        if (trimmedExpected.length > 20) {
+            val head = trimmedExpected.take(15)
+            val tail = trimmedExpected.takeLast(15)
+            if (refreshedRaw.contains(head) || refreshedGenuine.contains(head) ||
+                refreshedRaw.contains(tail) || refreshedGenuine.contains(tail)
+            ) {
+                return true
+            }
+        }
+        if (targetNode != null && targetNode.childCount > 0) {
+            if (searchNodeText(targetNode, trimmedExpected)) return true
+        }
+        return false
+    }
+
     /**
      * Whisperflow's core commit method extracted from smali:
      * - Falls back to findFocus(FOCUS_INPUT) if accessibilityNodeInfo is null.
@@ -1611,14 +1976,78 @@ open class RapchaAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Returns true when a soft keyboard (IME) window is currently visible on screen.
+     */
+    fun hasVisibleImeWindow(): Boolean {
+        return try {
+            getWindows()?.any { w ->
+                w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Enables or disables temporary `TYPE_VIEW_SCROLLED` observation strictly while Telescope
+     * Multi-Select is in Scroll mode. Strips the flag back out immediately on disable so normal
+     * phone usage has zero extra Accessibility wakeups on low-end devices.
+     */
+    fun setMultiSelectScrollListener(listener: (() -> Unit)?) {
+        multiSelectScrollListener = listener
+        try {
+            val info = serviceInfo ?: return
+            val currentTypes = info.eventTypes
+            val nextTypes = if (listener != null) {
+                currentTypes or AccessibilityEvent.TYPE_VIEW_SCROLLED
+            } else {
+                currentTypes and AccessibilityEvent.TYPE_VIEW_SCROLLED.inv()
+            }
+            if (nextTypes != currentTypes) {
+                info.eventTypes = nextTypes
+                serviceInfo = info
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Dismisses the soft keyboard cleanly when (and ONLY when) an IME window is currently visible,
+     * so entering Telescope Multi-Select opens up the full chat without navigating away from the app.
+     */
+    fun dismissSoftKeyboardIfVisible(): Boolean {
+        if (!hasVisibleImeWindow()) return false
+        return try {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun resolveRealScreenDimensions(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+                val bounds = wm?.currentWindowMetrics?.bounds
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val dm = resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    /**
      * Single-shot snapshot of visible text nodes in active application window(s) for
-     * Telescope drag-to-select mode. Called once on ACTION_DOWN (never on ACTION_MOVE).
+     * Telescope drag-to-select and Multi-Select modes.
      *
      * Allows TYPE_APPLICATION windows (including Rapcha's own Activity screens) while skipping
      * floating overlays (TYPE_ACCESSIBILITY_OVERLAY, TYPE_SYSTEM) and keyboards (TYPE_INPUT_METHOD).
      */
     fun captureVisibleTextNodes(): List<com.princeniithompson.rapcha.service.floating.ScreenTextNode> {
-        val dm = resources.displayMetrics
+        val (screenW, screenH) = resolveRealScreenDimensions()
         val roots = ArrayList<AccessibilityNodeInfo>(2)
         try {
             val currentWindows = try { getWindows() } catch (_: Throwable) { null }
@@ -1660,8 +2089,8 @@ open class RapchaAccessibilityService : AccessibilityService() {
             return com.princeniithompson.rapcha.service.floating.ScreenTextSnapshot.extractFromRoots(
                 roots = roots,
                 ignoredPackage = null,
-                screenWidth = dm.widthPixels,
-                screenHeight = dm.heightPixels
+                screenWidth = screenW,
+                screenHeight = screenH
             )
         } catch (t: Throwable) {
             Log.w(TAG, "captureVisibleTextNodes failed cleanly: ${t.javaClass.simpleName}")

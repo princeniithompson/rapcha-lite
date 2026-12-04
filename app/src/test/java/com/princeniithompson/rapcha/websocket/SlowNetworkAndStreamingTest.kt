@@ -250,4 +250,31 @@ class SlowNetworkAndStreamingTest {
         assertEquals(0, repo.snapshot.value.totalSessions)
         assertTrue(repo.snapshot.value.recentEvents.isEmpty())
     }
+
+    @Test
+    fun `batch transcribe attempt timeouts fail fast on attempt 1 and use fresh socket on retry`() {
+        val attempt1Normal = GeminiBatchTranscribeClient.resolveAttemptTimeouts(
+            attempt = 1,
+            audioBytesSize = 120_000
+        )
+        assertEquals(10L, attempt1Normal.connectSec)
+        assertEquals(22L, attempt1Normal.callSec)
+        assertFalse(attempt1Normal.forceFreshConnection)
+
+        val attempt1Large = GeminiBatchTranscribeClient.resolveAttemptTimeouts(
+            attempt = 1,
+            audioBytesSize = 700_000
+        )
+        assertEquals(35L, attempt1Large.callSec)
+        assertFalse(attempt1Large.forceFreshConnection)
+
+        val attempt2Retry = GeminiBatchTranscribeClient.resolveAttemptTimeouts(
+            attempt = 2,
+            audioBytesSize = 120_000
+        )
+        assertEquals(15L, attempt2Retry.connectSec)
+        assertEquals(45L, attempt2Retry.callSec)
+        assertTrue(attempt2Retry.forceFreshConnection)
+    }
 }
+

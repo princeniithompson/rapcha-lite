@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.MonitorHeart
@@ -66,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.princeniithompson.rapcha.BuildConfig
+import com.princeniithompson.rapcha.R
 import com.princeniithompson.rapcha.data.ApiUsageRepository
 import com.princeniithompson.rapcha.data.DictationStats
 import com.princeniithompson.rapcha.data.ThemeRepository
@@ -549,6 +552,8 @@ fun AppSettingsScreen(
     onBubbleToggle: (Boolean) -> Unit = {},
     isAlwaysOnScreen: Boolean = false,
     onAlwaysOnScreenToggle: (Boolean) -> Unit = {},
+    isPixelGlowStartAboveKeyboard: Boolean = true,
+    onPixelGlowStartAboveKeyboardToggle: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -603,6 +608,21 @@ fun AppSettingsScreen(
                     onCheckedChange = onAlwaysOnScreenToggle,
                     rowTestTag = "always_on_screen_row",
                     switchTestTag = "always_on_screen_switch"
+                )
+                SettingsSwitchCardRow(
+                    icon = Icons.Rounded.Keyboard,
+                    label = stringResource(R.string.settings_pixel_glow_above_keyboard_title),
+                    subtitle = stringResource(
+                        if (isPixelGlowStartAboveKeyboard) {
+                            R.string.settings_pixel_glow_above_keyboard_on_desc
+                        } else {
+                            R.string.settings_pixel_glow_above_keyboard_off_desc
+                        }
+                    ),
+                    checked = isPixelGlowStartAboveKeyboard,
+                    onCheckedChange = onPixelGlowStartAboveKeyboardToggle,
+                    rowTestTag = "pixel_glow_start_above_keyboard_row",
+                    switchTestTag = "pixel_glow_start_above_keyboard_switch"
                 )
                 ColorModeCardRow(
                     isDarkTheme = isDarkTheme,
@@ -711,7 +731,8 @@ private fun SettingsSwitchCardRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     rowTestTag: String,
-    switchTestTag: String
+    switchTestTag: String,
+    subtitle: String? = null
 ) {
     val iconBg by animateColorAsState(
         targetValue = if (checked) {
@@ -756,15 +777,27 @@ private fun SettingsSwitchCardRow(
                 containerColor = iconBg,
                 contentColor = iconFg
             )
-            Text(
-                text = label,
-                fontSize = 16.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Start,
-                modifier = Modifier.weight(1f)
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Start
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Start
+                    )
+                }
+            }
             ExpressiveSwitch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,

@@ -20,10 +20,29 @@ object TranscriptAcceptance {
     const val NEAR_SILENT_MAX = 320.0
     const val QUIET_MEAN = 400.0
     const val QUIET_MAX = 800.0
+    /** Steady ambient room/fan hum without speech syllable peaks (requires >= 6 chunks ~300 ms). */
+    const val FLAT_AMBIENT_MIN_SAMPLES = 6
+    const val FLAT_AMBIENT_MAX_PEAK = 1100.0
+    const val FLAT_AMBIENT_MAX_CREST_RATIO = 1.95
 
     fun isNearSilent(rmsMean: Double, rmsMax: Double, samples: Int = 1): Boolean {
         if (samples <= 0) return false
         return rmsMean < NEAR_SILENT_MEAN && rmsMax < NEAR_SILENT_MAX
+    }
+
+    /**
+     * Detects steady, flat background room noise (e.g. AC/fan/phone floor around 350–700 RMS)
+     * that stays below typical speech peaks and lacks syllable dynamics (`rmsMax / rmsMean < 1.95`).
+     * Soft whispered speech still passes because syllables create a higher crest ratio or peak.
+     */
+    fun isFlatAmbientNoise(rmsMean: Double, rmsMax: Double, samples: Int = 1): Boolean {
+        if (samples < FLAT_AMBIENT_MIN_SAMPLES || rmsMean <= 0.0) return false
+        return rmsMax < FLAT_AMBIENT_MAX_PEAK && (rmsMax / rmsMean) < FLAT_AMBIENT_MAX_CREST_RATIO
+    }
+
+    /** True when the recorded audio contains neither audible speech nor dynamic voice peaks. */
+    fun isNoSpeechAudio(rmsMean: Double, rmsMax: Double, samples: Int = 1): Boolean {
+        return isNearSilent(rmsMean, rmsMax, samples) || isFlatAmbientNoise(rmsMean, rmsMax, samples)
     }
 
     fun isQuiet(rmsMean: Double, rmsMax: Double): Boolean {

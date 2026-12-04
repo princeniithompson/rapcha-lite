@@ -127,6 +127,9 @@ class GeminiLiveWebSocketClient(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         const val MAX_RECONNECT_ATTEMPTS = 10
         const val PING_INTERVAL_SECONDS = 45L
+        const val WS_CONNECT_TIMEOUT_SECONDS = 10L
+        /** Max time to wait for TCP/TLS + Gemini Live `setupComplete` before cancelling a stuck socket and retrying. */
+        const val CONNECT_SETUP_WATCHDOG_MS = 10_000L
         private const val NETWORK_OFFLINE_RECHECK_MS = 30_000L
 
         /**
@@ -140,6 +143,16 @@ class GeminiLiveWebSocketClient(
         const val POST_COMMIT_FALLBACK_TIMEOUT_MS = 5_500L
         /** Fast-fail timeout when a local backup exists and Live never emitted any preview words. */
         const val STALLED_LIVE_FALLBACK_TIMEOUT_MS = 2_500L
+        /** Preview age at Complete above which Live is likely stalled and should fail over faster to batch. */
+        const val STALE_PREVIEW_FAILOVER_AGE_MS = 5_000L
+        /** Fast-fail timeout when Live preview went stale (>= 5s old) before Complete and local backup exists. */
+        const val STALE_PREVIEW_FALLBACK_TIMEOUT_MS = 3_500L
+        /** Grace wait after an empty serverContent (`scEmpty`) when no live preview was received. */
+        const val POST_SC_EMPTY_NO_PREVIEW_MS = 1_200L
+        /** Grace wait after an empty serverContent (`scEmpty`) when a live preview is already in hand. */
+        const val POST_SC_EMPTY_WITH_PREVIEW_MS = 2_200L
+        /** Max age of last live preview at Complete to trust it immediately after `scEmpty` without batch upload. */
+        const val FRESH_PREVIEW_MAX_AGE_MS = 2_500L
         /** Timeout for Raw mode (no SMART rewrite pass) when a local backup is ready. */
         const val RAW_LIVE_FALLBACK_TIMEOUT_MS = 4_000L
         /** Patient rescue-split threshold so slow mobile data does not spawn extra WebSockets prematurely. */
@@ -151,6 +164,8 @@ class GeminiLiveWebSocketClient(
          * before falling back to batch `gemini-3.5-transcribe`:
          * - No local backup -> full 8s wait (nothing to fall back to).
          * - Zero live preview received -> fast-fail at 2.5s (likely a black-holed/stalled socket).
+         * - Stale live preview (>= 5s since last interim) -> fast-fail at 3.5s so a stalled
+         *   mid-utterance stream hands off to batch quickly instead of burning 8.5–11.5s.
          * - Healthy live stream -> scale with utterance length so longer SMART polishes finish
          *   cleanly over the open WebSocket instead of timing out prematurely and re-uploading audio.
          */
@@ -158,10 +173,14 @@ class GeminiLiveWebSocketClient(
             recordingSeconds: Int,
             smartMode: Boolean,
             hasLivePreview: Boolean,
-            hasLocalBackup: Boolean
+            hasLocalBackup: Boolean,
+            lastInterimAgeMs: Long = -1L
         ): Long {
             if (!hasLocalBackup) return FINAL_TRANSCRIPT_TIMEOUT_MS
             if (!hasLivePreview) return STALLED_LIVE_FALLBACK_TIMEOUT_MS
+            if (lastInterimAgeMs >= STALE_PREVIEW_FAILOVER_AGE_MS) {
+                return STALE_PREVIEW_FALLBACK_TIMEOUT_MS
+            }
             if (!smartMode) return RAW_LIVE_FALLBACK_TIMEOUT_MS
             return when {
                 recordingSeconds <= 15 -> 8_500L
@@ -222,6 +241,7 @@ class GeminiLiveWebSocketClient(
 
     private val client: OkHttpClient = okHttpClient ?: ApiConfig.createOkHttpClient()
         .newBuilder()
+        .connectTimeout(WS_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
         .build()
 
@@ -236,6 +256,7 @@ class GeminiLiveWebSocketClient(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingReconnectRunnable: Runnable? = null
+    private var connectSetupWatchdogRunnable: Runnable? = null
     @Volatile private var waitingForNetwork = false
     private val activeTurnText = StringBuilder()
 
@@ -246,6 +267,7 @@ class GeminiLiveWebSocketClient(
     @Volatile private var resolvedEndpointText: String = ""
     private val endpointContinuation = AtomicReference<CancellableContinuation<String>?>(null)
     private var endpointTimeoutRunnable: Runnable? = null
+    private var scEmptyGraceRunnable: Runnable? = null
 
     val setupComplete: Boolean
         get() = isSetupComplete.get()
@@ -271,6 +293,12 @@ class GeminiLiveWebSocketClient(
     val hasReceivedLivePreview: Boolean
         get() = lastInterimText.isNotBlank() || committedPieces > 0
 
+    /** Age in ms since the most recent live interim preview arrived, or -1 if none received yet. */
+    fun currentLastInterimAgeMs(): Long {
+        val lastAt = lastInterimReceivedAtMs
+        return if (lastAt > 0L) (clock() - lastAt).coerceAtLeast(0L) else -1L
+    }
+
     val isSplittingNow: Boolean
         get() = splitting.get()
 
@@ -291,6 +319,10 @@ class GeminiLiveWebSocketClient(
     @Volatile var wasDisconnectedDuringFinalize: Boolean = false
         private set
     @Volatile var lastPieceDroppedAsNearSilent: Boolean = false
+        private set
+    @Volatile var serverConfirmedEmptyAfterEnd: Boolean = false
+        private set
+    @Volatile var settledFromFreshPreviewAfterEmpty: Boolean = false
         private set
     @Volatile var wsQueueBytesAtActivityEnd: Long = 0L
         private set
@@ -315,7 +347,13 @@ class GeminiLiveWebSocketClient(
     }
 
     val interimPreviewMonitor = InterimPreviewMonitor()
-    private val planner = DictationPiecePlanner(rescueGapMs = SLOW_NETWORK_RESCUE_GAP_MS)
+    // Follow Google's official gemini-3.5-transcribe-live spec: keep a healthy dictation as one
+    // continuous manual-VAD SMART turn up to 10 minutes instead of artificially splitting at 2:30.
+    // Emergency handoffs (server goAway or 12s+ stalled stream RESCUE) still switch to a fresh socket.
+    private val planner = DictationPiecePlanner(
+        rescueGapMs = SLOW_NETWORK_RESCUE_GAP_MS,
+        timerSplitsEnabled = false
+    )
 
     /** Tests advance this so a rescue split does not wait on the wall clock. */
     @Volatile
@@ -450,15 +488,21 @@ class GeminiLiveWebSocketClient(
         }
 
         handshakeStartedMs = clock()
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
+        val socketOpened = AtomicBoolean(false)
+        val socketTerminated = AtomicBoolean(false)
+        val timedOutByWatchdog = AtomicBoolean(false)
+        val openedWs = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (isExplicitlyClosed.get()) {
-                    Log.d(TAG, "[ConnectionState] onOpen received but client explicitly closed, closing socket immediately")
+                if (isExplicitlyClosed.get() || timedOutByWatchdog.get()) {
+                    Log.d(TAG, "[ConnectionState] onOpen received after explicit close or watchdog timeout, closing socket immediately")
                     webSocket.close(1000, "Closed by client")
-                    isConnectingGuard.set(false)
+                    if (isExplicitlyClosed.get()) {
+                        isConnectingGuard.set(false)
+                    }
                     return
                 }
 
+                socketOpened.set(true)
                 val handshakeMs = (clock() - handshakeStartedMs).coerceAtLeast(0L)
                 val netTag = ""
                 val currentLiveCount = activeSocketCount.incrementAndGet()
@@ -484,6 +528,7 @@ class GeminiLiveWebSocketClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (timedOutByWatchdog.get()) return
                 if (this@GeminiLiveWebSocketClient.webSocket !== webSocket) return
                 handleIncomingMessage(text)
             }
@@ -493,6 +538,7 @@ class GeminiLiveWebSocketClient(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (timedOutByWatchdog.get()) return
                 val reasonDetail = if (reason.isNotBlank()) reason else "Normal shutdown"
                 Log.d(TAG, "[ConnectionState] DISCONNECTING: WebSocket closing (code: $code, reason: $reasonDetail)")
                 onLog(LogLevel.INFO, TAG, "WebSocket closing (code: $code, reason: $reasonDetail)", null)
@@ -502,11 +548,15 @@ class GeminiLiveWebSocketClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (timedOutByWatchdog.get()) return
+                socketTerminated.set(true)
                 val drained = this@GeminiLiveWebSocketClient.webSocket != null &&
                     this@GeminiLiveWebSocketClient.webSocket !== webSocket
                 if (drained) {
                     return
                 }
+                cancelConnectSetupWatchdog()
+                socketOpened.set(false)
                 val currentLiveCount = releaseActiveSocket()
                 val reasonDetail = if (reason.isNotBlank()) reason else "No reason provided"
                 Log.i(TAG, "[LiveSocket] WebSocket closed (code: $code, reason: $reasonDetail). Active live sockets: $currentLiveCount")
@@ -528,13 +578,18 @@ class GeminiLiveWebSocketClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (timedOutByWatchdog.get()) return
+                socketTerminated.set(true)
                 if (isExplicitlyClosed.get()) {
+                    cancelConnectSetupWatchdog()
                     isConnectingGuard.set(false)
                     return
                 }
                 if (this@GeminiLiveWebSocketClient.webSocket != null && this@GeminiLiveWebSocketClient.webSocket !== webSocket) {
                     return
                 }
+                cancelConnectSetupWatchdog()
+                socketOpened.set(false)
                 val currentLiveCount = releaseActiveSocket()
                 Log.i(TAG, "[LiveSocket] WebSocket failure: ${t.message}. Active live sockets: $currentLiveCount")
 
@@ -569,6 +624,56 @@ class GeminiLiveWebSocketClient(
                 handleDisconnectOrFailure(errorDetails, t, httpCode)
             }
         })
+        webSocket = openedWs
+        if (!isExplicitlyClosed.get() && !isSetupComplete.get() && !socketTerminated.get()) {
+            scheduleConnectSetupWatchdog(openedWs, socketOpened, timedOutByWatchdog)
+        }
+    }
+
+    private fun scheduleConnectSetupWatchdog(
+        targetWs: WebSocket,
+        socketOpened: AtomicBoolean,
+        timedOutByWatchdog: AtomicBoolean
+    ) {
+        cancelConnectSetupWatchdog()
+        val runnable = Runnable {
+            connectSetupWatchdogRunnable = null
+            if (isExplicitlyClosed.get() || isSetupComplete.get() || this@GeminiLiveWebSocketClient.webSocket !== targetWs) {
+                return@Runnable
+            }
+            if (!timedOutByWatchdog.compareAndSet(false, true)) {
+                return@Runnable
+            }
+            this@GeminiLiveWebSocketClient.webSocket = null
+            val wasOpened = socketOpened.compareAndSet(true, false)
+            val currentLiveCount = if (wasOpened) {
+                releaseActiveSocket()
+            } else {
+                activeSocketCount.get()
+            }
+            runCatching { targetWs.cancel() }
+            val elapsedMs = (clock() - handshakeStartedMs).coerceAtLeast(0L)
+            val phase = if (wasOpened) "setupComplete" else "connect"
+            Log.w(
+                TAG,
+                "[ConnectionState] WATCHDOG timeout waiting for $phase after ${elapsedMs}ms (activeSockets=$currentLiveCount); cancelling stuck socket and retrying"
+            )
+            logDiag(
+                DiagnosticType.NET_FAILURE,
+                "stage=stage1_ws_watchdog phase=$phase attempt=${reconnectAttempts.get()} elapsed_ms=$elapsedMs session_active=${isSessionActive()} reason=connect_or_setup_timeout"
+            )
+            handleDisconnectOrFailure(
+                "WebSocket $phase handshake timed out after ${CONNECT_SETUP_WATCHDOG_MS}ms",
+                null
+            )
+        }
+        connectSetupWatchdogRunnable = runnable
+        mainHandler.postDelayed(runnable, CONNECT_SETUP_WATCHDOG_MS)
+    }
+
+    private fun cancelConnectSetupWatchdog() {
+        connectSetupWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        connectSetupWatchdogRunnable = null
     }
 
     private fun handleDisconnectOrFailure(
@@ -720,6 +825,7 @@ class GeminiLiveWebSocketClient(
 
             // Step B: Check for setupComplete
             if (json.has("setupComplete")) {
+                cancelConnectSetupWatchdog()
                 isSetupComplete.set(true)
                 val wasReconnecting = reconnectAttempts.get() > 0
                 val attemptsUsed = reconnectAttempts.get()
@@ -851,12 +957,22 @@ class GeminiLiveWebSocketClient(
                 if (interimText.isNotEmpty()) {
                     onLog(LogLevel.RECEIVED, TAG, "Interim: ${TranscriptPrivacy.summary(interimText)}", null)
                     noteLiveTranscription(interimText)
+                    if (activityEnded.get() && sessionFinalizing.get()) {
+                        // Server is actively emitting words after activityEnd; cancel any scEmpty short-circuit.
+                        cancelScEmptyGraceTimer()
+                    }
                 }
 
                 val finalizedObj = serverContent.optJSONObject("inputTranscription")
                 val finalizedText = finalizedObj?.optString("text").orEmpty()
                 val turnFinished = serverContent.optBoolean("turnComplete", false) ||
                     serverContent.optBoolean("interrupted", false)
+                val genDone = serverContent.optBoolean("generationComplete", false)
+                val isEmptyServerContent = finalizedText.isEmpty() &&
+                    interimText.isEmpty() &&
+                    !turnFinished &&
+                    !genDone &&
+                    modelTurn == null
 
                 if (!activityEnded.get()) {
                     if (finalizedText.isNotEmpty()) {
@@ -867,6 +983,7 @@ class GeminiLiveWebSocketClient(
                         activeTurnText.clear()
                     }
                 } else if (finalizedText.isNotEmpty() || turnFinished) {
+                    cancelScEmptyGraceTimer()
                     val completedText = if (finalizedText.isNotEmpty()) {
                         finalizedText
                     } else {
@@ -881,6 +998,8 @@ class GeminiLiveWebSocketClient(
                     } else if (splitting.get()) {
                         completePieceSplit(completedText.ifBlank { lastInterimText }, timedOut = false)
                     }
+                } else if (isEmptyServerContent && sessionFinalizing.get() && !endpointSettled.get()) {
+                    scheduleScEmptyGraceTimer()
                 }
             } else {
                 onLog(
@@ -1036,7 +1155,9 @@ class GeminiLiveWebSocketClient(
                 endpointContinuation.compareAndSet(cont, null)
             }
             val audio = planner.pieceAudio()
-            if (TranscriptAcceptance.isNearSilent(audio.rmsMean, audio.rmsMax, audio.samples)) {
+            val noSpeechInPiece = TranscriptAcceptance.isNearSilent(audio.rmsMean, audio.rmsMax, audio.samples) ||
+                (lastInterimText.isBlank() && TranscriptAcceptance.isFlatAmbientNoise(audio.rmsMean, audio.rmsMax, audio.samples))
+            if (noSpeechInPiece) {
                 lastPieceDroppedAsNearSilent = true
                 settleEndpoint("", timedOut = false)
                 return@suspendCancellableCoroutine
@@ -1082,6 +1203,7 @@ class GeminiLiveWebSocketClient(
         waitingForNetwork = false
         reconnectAttempts.set(MAX_RECONNECT_ATTEMPTS)
         cancelPendingReconnect()
+        cancelScEmptyGraceTimer()
         pieceTimeout?.let { mainHandler.removeCallbacks(it) }
         pieceTimeout = null
         cancelCompanionWait()
@@ -1123,6 +1245,7 @@ class GeminiLiveWebSocketClient(
     }
 
     private fun cancelPendingReconnect() {
+        cancelConnectSetupWatchdog()
         pendingReconnectRunnable?.let {
             mainHandler.removeCallbacks(it)
         }
@@ -1130,6 +1253,7 @@ class GeminiLiveWebSocketClient(
     }
 
     private fun closeExistingWebSocket() {
+        cancelConnectSetupWatchdog()
         val age = planner.connectionAge(clock())
         val existing = webSocket
         webSocket = null
@@ -1267,6 +1391,7 @@ class GeminiLiveWebSocketClient(
         endpointContinuation.set(null)
         endpointTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         endpointTimeoutRunnable = null
+        cancelScEmptyGraceTimer()
         pieceTimeout?.let { mainHandler.removeCallbacks(it) }
         pieceTimeout = null
         cancelCompanionWait()
@@ -1275,6 +1400,8 @@ class GeminiLiveWebSocketClient(
         sessionReconnectCount.set(0)
         wasDisconnectedDuringFinalize = false
         lastPieceDroppedAsNearSilent = false
+        serverConfirmedEmptyAfterEnd = false
+        settledFromFreshPreviewAfterEmpty = false
         wsQueueBytesAtActivityEnd = 0L
         wsQueueBytesAtFinalizeDone = 0L
         lastInterimReceivedAtMs = 0L
@@ -1290,6 +1417,42 @@ class GeminiLiveWebSocketClient(
         dispatch { onGoAway(timeLeftMs) }
     }
 
+    private fun scheduleScEmptyGraceTimer() {
+        if (scEmptyGraceRunnable != null || endpointSettled.get()) return
+        val hasPreview = lastInterimText.isNotBlank()
+        val graceMs = if (hasPreview) {
+            POST_SC_EMPTY_WITH_PREVIEW_MS
+        } else {
+            POST_SC_EMPTY_NO_PREVIEW_MS
+        }
+        val runnable = Runnable {
+            scEmptyGraceRunnable = null
+            if (endpointSettled.get() || !sessionFinalizing.get()) return@Runnable
+            val currentInterim = lastInterimText.trim()
+            if (currentInterim.isEmpty()) {
+                // Server answered activityEnd with scEmpty and emitted zero words across the grace window.
+                serverConfirmedEmptyAfterEnd = true
+                settleEndpoint("", timedOut = false)
+            } else {
+                val freshPreview = lastInterimAgeAtEndMs in 0L..FRESH_PREVIEW_MAX_AGE_MS
+                if (freshPreview) {
+                    settledFromFreshPreviewAfterEmpty = true
+                    settleEndpoint(currentInterim, timedOut = false)
+                } else {
+                    // Preview was stale before Complete; allow normal batch fallback to rescue trailing audio.
+                    settleEndpoint(currentInterim, timedOut = true)
+                }
+            }
+        }
+        scEmptyGraceRunnable = runnable
+        mainHandler.postDelayed(runnable, graceMs)
+    }
+
+    private fun cancelScEmptyGraceTimer() {
+        scEmptyGraceRunnable?.let { mainHandler.removeCallbacks(it) }
+        scEmptyGraceRunnable = null
+    }
+
     private fun settleEndpoint(text: String, timedOut: Boolean) {
         if (!activityEnded.get() && !sessionFinalizing.get()) return
         if (!endpointSettled.compareAndSet(false, true)) return
@@ -1299,6 +1462,7 @@ class GeminiLiveWebSocketClient(
         interimPreviewMonitor.onFinalTranscript(clock())
         endpointTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         endpointTimeoutRunnable = null
+        cancelScEmptyGraceTimer()
         val audio = planner.pieceAudio()
         val raw = text.trim().ifBlank { lastInterimText.trim() }
         val piece = TranscriptAcceptance.accept(
@@ -1314,7 +1478,7 @@ class GeminiLiveWebSocketClient(
         noteSilenceDrop(raw, piece, audio.rmsMean, audio.rmsMax)
         val resultText = if (!timedOut) {
             if (piece.isNotEmpty()) {
-                committedText = TranscriptSeam.append(committedText, piece)
+                committedText = TranscriptSeam.appendDeduplicated(committedText, piece)
                 committedPieces += 1
                 lastInterimText = ""
                 notifyFinalizedTranscription(piece)
@@ -1325,7 +1489,7 @@ class GeminiLiveWebSocketClient(
             // unfinalized raw interim, not a server-committed piece. Returning it via the
             // continuation keeps it available as an emergency fallback without polluting
             // finalizedTranscript before batch fallback runs.
-            TranscriptSeam.append(committedText, piece)
+            TranscriptSeam.appendDeduplicated(committedText, piece)
         }
         resolvedEndpointText = resultText
         if (timedOut && piece.isEmpty() && committedText.isEmpty()) {
@@ -1372,7 +1536,7 @@ class GeminiLiveWebSocketClient(
         val live = lastInterimText.trim()
         if (live.isEmpty()) return committed
         if (committed.isEmpty() || committed == live || committed.endsWith(" $live")) return committed.ifBlank { live }
-        return TranscriptSeam.append(committed, live)
+        return TranscriptSeam.appendDeduplicated(committed, live)
     }
 
     fun sessionSummary(): String {
@@ -1533,7 +1697,7 @@ class GeminiLiveWebSocketClient(
         }
         val text = resolved.text.trim()
         if (text.isEmpty()) return
-        committedText = TranscriptSeam.append(committedText, text)
+        committedText = TranscriptSeam.appendDeduplicated(committedText, text)
         committedPieces += 1
         dispatch { onPieceCommitted(text) }
     }

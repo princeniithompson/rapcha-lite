@@ -95,6 +95,7 @@ import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.HomeCarouselPolicy
 import com.princeniithompson.rapcha.ui.components.FloatingDictationPopup
 import com.princeniithompson.rapcha.ui.components.overlay.CompactRecordingBar
+import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowOverlayPill
 import com.princeniithompson.rapcha.ui.components.overlay.rememberDynamicAuroraPalette
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.delay
@@ -532,6 +533,13 @@ private fun TopCarouselSection(
                         onChoose = { onChooseChrome(BubbleChromeStyle.COMPACT) },
                         isDark = isDark
                     )
+                    HomeCarouselPolicy.PAGE_PIXEL_GLOW_BUBBLE -> BubbleChoicePage(
+                        style = BubbleChromeStyle.PIXEL_GLOW,
+                        title = "Pixel Glow",
+                        active = activeChrome == BubbleChromeStyle.PIXEL_GLOW,
+                        onChoose = { onChooseChrome(BubbleChromeStyle.PIXEL_GLOW) },
+                        isDark = isDark
+                    )
                     HomeCarouselPolicy.PAGE_WORDS_SPOKEN -> StatCardView(
                         statNumber = "$formattedWords words",
                         statColor = MaterialTheme.colorScheme.primary,
@@ -609,7 +617,7 @@ private fun BubbleChoicePage(
     onChoose: () -> Unit,
     isDark: Boolean = false
 ) {
-    val key = if (style == BubbleChromeStyle.COMPACT) "mini" else "words"
+    val key = style.stored()
     val chosenGreen = Color(0xFF16A34A)
     val unselectedBorder = if (isDark) {
         MaterialTheme.colorScheme.outlineVariant
@@ -763,36 +771,58 @@ private fun BubbleChoicePage(
                     CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1f)) {
                         MyApplicationTheme(darkTheme = true, dynamicColor = true) {
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                if (style == BubbleChromeStyle.ORIGINAL) {
-                                    FloatingDictationPopup(
-                                        transcriptText = "Hey, I'm on my way. See you in ten minutes with the notes ready.",
-                                        isRecording = true,
-                                        isPendingFinalizing = false,
-                                        isPolishing = false,
-                                        elapsedSeconds = 12,
-                                        audioAmplitude = 0f,
-                                        mimicTalkingWhenSilent = true,
-                                        bubbleVisible = false,
-                                        lowPower = isLowPower,
-                                        staticPreview = true,
-                                        onCancelClick = {},
-                                        onPolishClick = {},
-                                        onCompleteClick = {},
-                                        onLifebuoyClick = {}
-                                    )
-                                } else {
-                                    CompactRecordingBar(
-                                        elapsedSeconds = 7,
-                                        appName = "Listening",
-                                        palette = rememberDynamicAuroraPalette(),
-                                        audioAmplitude = 0f,
-                                        mimicTalkingWhenSilent = true,
-                                        bubbleVisible = false,
-                                        lowPower = isLowPower,
-                                        staticPreview = true,
-                                        onCancel = {},
-                                        onComplete = {}
-                                    )
+                                when (style) {
+                                    BubbleChromeStyle.ORIGINAL -> {
+                                        FloatingDictationPopup(
+                                            transcriptText = "Hey, I'm on my way. See you in ten minutes with the notes ready.",
+                                            isRecording = true,
+                                            isPendingFinalizing = false,
+                                            isPolishing = false,
+                                            elapsedSeconds = 12,
+                                            audioAmplitude = 0f,
+                                            mimicTalkingWhenSilent = true,
+                                            bubbleVisible = false,
+                                            lowPower = isLowPower,
+                                            staticPreview = true,
+                                            onCancelClick = {},
+                                            onPolishClick = {},
+                                            onCompleteClick = {},
+                                            onLifebuoyClick = {}
+                                        )
+                                    }
+                                    BubbleChromeStyle.COMPACT -> {
+                                        CompactRecordingBar(
+                                            elapsedSeconds = 7,
+                                            appName = "Listening",
+                                            palette = rememberDynamicAuroraPalette(),
+                                            audioAmplitude = 0f,
+                                            mimicTalkingWhenSilent = true,
+                                            bubbleVisible = false,
+                                            lowPower = isLowPower,
+                                            staticPreview = true,
+                                            onCancel = {},
+                                            onComplete = {}
+                                        )
+                                    }
+                                    BubbleChromeStyle.PIXEL_GLOW -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            PixelGlowOverlayPill(
+                                                audioAmplitude = 0.42f,
+                                                isDockedAboveKeyboard = true,
+                                                isRecording = true,
+                                                lowPower = isLowPower,
+                                                bubbleVisible = false,
+                                                staticPreview = true,
+                                                onKeyboardOrCancelClick = {},
+                                                onCompleteClick = {}
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

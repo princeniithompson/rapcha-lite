@@ -111,6 +111,7 @@ fun VoiceTypingScreen(
 
     val isBubbleEnabled by viewModel.isBubbleEnabled.collectAsState()
     val isAlwaysOnScreen by viewModel.isAlwaysOnScreen.collectAsState()
+    val isPixelGlowStartAboveKeyboard by viewModel.pixelGlowStartAboveKeyboard.collectAsState()
     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsState()
     val hasOverlayPermissionFlow by viewModel.hasOverlayPermission.collectAsState()
     val customApiKey by viewModel.customApiKey.collectAsState()
@@ -436,6 +437,10 @@ fun VoiceTypingScreen(
                         viewModel.setBubbleEnabled(true)
                     }
                     viewModel.setAlwaysOnScreen(enabled)
+                },
+                isPixelGlowStartAboveKeyboard = isPixelGlowStartAboveKeyboard,
+                onPixelGlowStartAboveKeyboardToggle = { enabled ->
+                    viewModel.setPixelGlowStartAboveKeyboard(enabled)
                 },
                 modifier = modifier.fillMaxSize()
             )

@@ -17,6 +17,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 sealed class AudioRecorderState {
@@ -45,7 +50,8 @@ sealed class AudioRecorderState {
 class AudioRecorder(
     private val onChunkReady: (ByteArray) -> Unit,
     private val onAmplitudeChanged: (Float) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val onSpeechBandDbChanged: (Float) -> Unit = {}
 ) {
     companion object {
         const val TAG = "AudioRecorder"
@@ -56,6 +62,9 @@ class AudioRecorder(
         const val CHUNK_SIZE_BYTES = 1600
         /** 10 ms read slices (5 slices per 50 ms packet). */
         private const val SLICE_SIZE_BYTES = 320
+        /** 20 ms speech-band meter sub-frame (320 samples = 50 Hz visual metering). */
+        const val METER_FRAME_SAMPLES = 320
+        const val SILENCE_DB = -96f
         /** About one second of AudioRecord buffer. */
         const val TARGET_BUFFER_BYTES = SAMPLE_RATE * 2
         private const val MIC_OPEN_ATTEMPTS = 3
@@ -146,6 +155,7 @@ class AudioRecorder(
             _state.value = AudioRecorderState.Recording
 
             val chunkBuffer = ByteArray(CHUNK_SIZE_BYTES)
+            val speechBandMeter = SpeechBandMeter(SAMPLE_RATE, METER_FRAME_SAMPLES)
             var filled = 0
             var consecutiveZeroReads = 0
             while (true) {
@@ -179,6 +189,12 @@ class AudioRecorder(
                     continue
                 }
                 consecutiveZeroReads = 0
+                if (captureGeneration.get() == generation) {
+                    val bandDb = speechBandMeter.processSlice(chunkBuffer, filled, read)
+                    if (bandDb != null) {
+                        onSpeechBandDbChanged(bandDb)
+                    }
+                }
                 filled += read
                 if (filled >= CHUNK_SIZE_BYTES) {
                     val packet = chunkBuffer.copyOf()
@@ -338,6 +354,7 @@ class AudioRecorder(
                 audioRecord = null
                 _state.value = AudioRecorderState.Idle
                 onAmplitudeChanged(0f)
+                onSpeechBandDbChanged(SILENCE_DB)
             }
         }
     }
@@ -356,5 +373,113 @@ class AudioRecorder(
         val rms = sqrt(sum / samples)
         val normalized = (rms / 3200.0).coerceIn(0.0, 1.0)
         return (sqrt(normalized).toFloat() * 1.25f).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * Zero-allocation 200 Hz – 4 kHz speech-band energy meter using cascaded 2nd-order
+ * Butterworth high-pass (200 Hz) and low-pass (4 kHz) biquads over short 20 ms frames.
+ * Rejects low-end handling rumble/AC hum (<200 Hz) and high-frequency hiss (>4 kHz).
+ */
+internal class SpeechBandMeter(
+    sampleRateHz: Int = AudioRecorder.SAMPLE_RATE,
+    private val frameSamples: Int = AudioRecorder.METER_FRAME_SAMPLES
+) {
+    private val hpf = BiquadSection.highPass(sampleRateHz.toDouble(), cutoffHz = 200.0)
+    private val lpf = BiquadSection.lowPass(sampleRateHz.toDouble(), cutoffHz = 4000.0)
+
+    private var sumSq: Double = 0.0
+    private var maxPeak: Double = 0.0
+    private var sampleCount: Int = 0
+
+    fun reset() {
+        hpf.reset()
+        lpf.reset()
+        sumSq = 0.0
+        maxPeak = 0.0
+        sampleCount = 0
+    }
+
+    /**
+     * Feeds [lengthBytes] of little-endian 16-bit PCM starting at [offsetBytes] in [pcm].
+     * Returns the latest speech-band dB in [-96..0] whenever a full [frameSamples] frame completes,
+     * or `null` while accumulating toward the next frame.
+     */
+    fun processSlice(pcm: ByteArray, offsetBytes: Int, lengthBytes: Int): Float? {
+        var latestDb: Float? = null
+        val end = minOf(pcm.size, offsetBytes + lengthBytes)
+        var i = offsetBytes
+        while (i + 1 < end) {
+            val raw = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toDouble()
+            val band = lpf.process(hpf.process(raw))
+            sumSq += band * band
+            val a = abs(band)
+            if (a > maxPeak) maxPeak = a
+            sampleCount++
+            if (sampleCount >= frameSamples) {
+                val rmsNorm = sqrt(sumSq / sampleCount) / 32768.0
+                val peakNorm = maxPeak / 32768.0
+                val energy = maxOf(0.78 * rmsNorm + 0.22 * peakNorm, 1e-5)
+                latestDb = (20.0 * log10(energy)).toFloat().coerceIn(AudioRecorder.SILENCE_DB, 0f)
+                sumSq = 0.0
+                maxPeak = 0.0
+                sampleCount = 0
+            }
+            i += 2
+        }
+        return latestDb
+    }
+
+    private class BiquadSection(
+        private val b0: Double,
+        private val b1: Double,
+        private val b2: Double,
+        private val a1: Double,
+        private val a2: Double
+    ) {
+        private var z1: Double = 0.0
+        private var z2: Double = 0.0
+
+        fun reset() {
+            z1 = 0.0
+            z2 = 0.0
+        }
+
+        fun process(x: Double): Double {
+            val y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            return y
+        }
+
+        companion object {
+            fun highPass(sampleRateHz: Double, cutoffHz: Double): BiquadSection {
+                val w0 = 2.0 * PI * cutoffHz / sampleRateHz
+                val cosW0 = cos(w0)
+                val sinW0 = sin(w0)
+                val alpha = sinW0 / sqrt(2.0)
+                val invA0 = 1.0 / (1.0 + alpha)
+                val b0 = ((1.0 + cosW0) * 0.5) * invA0
+                val b1 = -(1.0 + cosW0) * invA0
+                val b2 = b0
+                val a1 = (-2.0 * cosW0) * invA0
+                val a2 = (1.0 - alpha) * invA0
+                return BiquadSection(b0, b1, b2, a1, a2)
+            }
+
+            fun lowPass(sampleRateHz: Double, cutoffHz: Double): BiquadSection {
+                val w0 = 2.0 * PI * cutoffHz / sampleRateHz
+                val cosW0 = cos(w0)
+                val sinW0 = sin(w0)
+                val alpha = sinW0 / sqrt(2.0)
+                val invA0 = 1.0 / (1.0 + alpha)
+                val b0 = ((1.0 - cosW0) * 0.5) * invA0
+                val b1 = (1.0 - cosW0) * invA0
+                val b2 = b0
+                val a1 = (-2.0 * cosW0) * invA0
+                val a2 = (1.0 - alpha) * invA0
+                return BiquadSection(b0, b1, b2, a1, a2)
+            }
+        }
     }
 }

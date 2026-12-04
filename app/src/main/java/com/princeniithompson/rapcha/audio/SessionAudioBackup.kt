@@ -99,7 +99,7 @@ class SessionAudioBackup(private val context: Context) {
      */
     val hasSpeech: Boolean
         get() = synchronized(lock) {
-            rmsSamples > 0 && !TranscriptAcceptance.isNearSilent(
+            rmsSamples > 0 && !TranscriptAcceptance.isNoSpeechAudio(
                 rmsMean = rmsSum / rmsSamples,
                 rmsMax = rmsMaxValue,
                 samples = rmsSamples
@@ -166,7 +166,7 @@ class SessionAudioBackup(private val context: Context) {
             outputStream = null
             snapshotFile = pcmFile ?: return null
             capturedBytes = bytesWritten
-            heardSpeech = rmsSamples > 0 && !TranscriptAcceptance.isNearSilent(
+            heardSpeech = rmsSamples > 0 && !TranscriptAcceptance.isNoSpeechAudio(
                 rmsMean = rmsSum / rmsSamples,
                 rmsMax = rmsMaxValue,
                 samples = rmsSamples

@@ -20,14 +20,18 @@ import com.princeniithompson.rapcha.core.ApiConfig
 import com.princeniithompson.rapcha.data.ConnectionState
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.DiagnosticType
+import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
 import com.princeniithompson.rapcha.service.floating.DictationAlerts
 import com.princeniithompson.rapcha.service.floating.FloatingDictationSessionManager
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.FloatingOverlayWindowManager
 import com.princeniithompson.rapcha.service.floating.FloatingTextInjector
 import com.princeniithompson.rapcha.service.floating.RapchaTextInserter
+import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowFinishSignal
+import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowFinishStage
 import com.princeniithompson.rapcha.websocket.GeminiLiveWebSocketClient
 import com.princeniithompson.rapcha.websocket.InterimPreviewMonitor
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +40,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Coordinator service for the floating voice bubble.
@@ -106,6 +111,8 @@ class FloatingBubbleService : Service() {
     @Volatile
     private var sessionLimitAutoFinish = false
     private var pendingCompletionTimeoutJob: Job? = null
+    private var pixelGlowCollapseJob: Job? = null
+    private var pixelGlowExitDeferred: CompletableDeferred<Unit>? = null
     private var fgsDowngradeJob: Job? = null
     private var connectionLostAlertSent = false
     private var watchdogJob: Job? = null
@@ -303,6 +310,11 @@ class FloatingBubbleService : Service() {
                 } else if (phase != InterimPreviewMonitor.Phase.PREVIEW_DELAYED) {
                     connectionLostAlertSent = false
                 }
+            },
+            onSpeechBandDbChanged = { db ->
+                if (::overlayWindowManager.isInitialized) {
+                    overlayWindowManager.overlaySpeechBandDb.value = db
+                }
             }
         )
 
@@ -331,7 +343,8 @@ class FloatingBubbleService : Service() {
             onCancelClick = { onCancelClicked() },
             onCompleteClick = { onConfirmClicked() },
             onRepairClick = { openRepairDestination() },
-            onTelescopeInsertText = { generatedText -> onTelescopeInsertText(generatedText) }
+            onTelescopeInsertText = { generatedText -> onTelescopeInsertText(generatedText) },
+            onPixelGlowFinishExitComplete = { pixelGlowExitDeferred?.complete(Unit) }
         )
     }
 
@@ -339,19 +352,67 @@ class FloatingBubbleService : Service() {
         val text = generatedText.trim()
         if (text.isEmpty()) return
         serviceScope.launch {
-            val result = FloatingTextInjector.injectReporting(this@FloatingBubbleService, text)
-            if (result is RapchaTextInserter.InsertionResult.SuccessClipboardFallback) {
-                Toast.makeText(
-                    this@FloatingBubbleService,
-                    "Copied to clipboard (no active text field)",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else if (result is RapchaTextInserter.InsertionResult.Failed) {
-                Toast.makeText(
-                    this@FloatingBubbleService,
-                    "Could not insert text",
-                    Toast.LENGTH_SHORT
-                ).show()
+            when (
+                val outcome = com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager
+                    .insertOrReplaceForTelescope(this@FloatingBubbleService, text)
+            ) {
+                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.ReplacedWithUndo -> {
+                    if (::overlayWindowManager.isInitialized) {
+                        overlayWindowManager.showTelescopeUndoPill(
+                            snapshot = outcome.snapshot,
+                            onUndoClicked = { snapshotId -> handleTelescopeUndoClicked(snapshotId) },
+                            onDismissedWithoutUndo = { snapshotId ->
+                                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager
+                                    .expireSnapshotIfMatching(snapshotId)
+                            }
+                        )
+                    }
+                }
+                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.InsertedIntoEmptyField -> {
+                    if (::overlayWindowManager.isInitialized) {
+                        overlayWindowManager.dismissTelescopeUndoPill()
+                    }
+                }
+                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.CopiedToClipboardFallback -> {
+                    Toast.makeText(
+                        this@FloatingBubbleService,
+                        "Copied to clipboard (no active text field)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.ReplaceFailedCopiedToClipboard -> {
+                    Toast.makeText(
+                        this@FloatingBubbleService,
+                        "Could not replace text — copied to clipboard",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.Failed -> {
+                    Toast.makeText(
+                        this@FloatingBubbleService,
+                        "Could not insert text",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun handleTelescopeUndoClicked(snapshotId: String) {
+        serviceScope.launch {
+            val outcome = com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager
+                .undoReplacement(this@FloatingBubbleService, snapshotId)
+            val toastMsg = when (outcome) {
+                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeUndoOutcome.RestoredAndCopiedNew ->
+                    "Original text restored • New version copied"
+                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeUndoOutcome.BlockedWrongApp ->
+                    "Switched apps — new version copied to clipboard"
+                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeUndoOutcome.FieldUnavailableCopiedNew ->
+                    "Text field closed — new version copied to clipboard"
+                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeUndoOutcome.NothingToUndo -> null
+            }
+            if (toastMsg != null) {
+                Toast.makeText(this@FloatingBubbleService, toastMsg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -677,6 +738,9 @@ class FloatingBubbleService : Service() {
     }
 
     private fun onRingClicked() {
+        if (::overlayWindowManager.isInitialized && overlayWindowManager.overlayPendingFinalizing.value) {
+            return
+        }
         val access = RapchaAccessibilityService.instance
         val keyboard = access?.isImeVisibleNow() == true
         val field = access?.hasFocusedEditableField() == true
@@ -732,11 +796,17 @@ class FloatingBubbleService : Service() {
         overlayWindowManager.expandPanel()
 
         overlayWindowManager.overlayPendingFinalizing.value = false
+        overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal()
         pendingCompletionTimeoutJob?.cancel()
         pendingCompletionTimeoutJob = null
+        pixelGlowCollapseJob?.cancel()
+        pixelGlowCollapseJob = null
+        pixelGlowExitDeferred?.cancel()
+        pixelGlowExitDeferred = null
         overlayWindowManager.overlayRecording.value = true
         overlayWindowManager.overlayTranscript.value = ""
         overlayWindowManager.overlayAudioAmplitude.value = 0f
+        overlayWindowManager.overlaySpeechBandDb.value = null
 
         val prefs = getSharedPreferences("voxstream_settings", Context.MODE_PRIVATE)
         val selectedModel = prefs.getString("selected_model", GeminiLiveWebSocketClient.DEFAULT_MODEL)
@@ -803,6 +873,12 @@ class FloatingBubbleService : Service() {
                 DictationAlerts.microphoneFailed(this)
             }
             overlayWindowManager.overlayPendingFinalizing.value = true
+            if (FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW) {
+                overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal(
+                    stage = PixelGlowFinishStage.INJECTING,
+                    estimatedProcessingSec = 0.55f
+                )
+            }
             performInjectionAndClose(partial)
         } else {
             stopVoiceTyping(endedReason = if (isMicError) "microphone_error" else "error")
@@ -811,20 +887,54 @@ class FloatingBubbleService : Service() {
                 isKeyFailure -> DictationAlerts.apiKeyInvalid(this)
                 else -> DictationAlerts.connectionDropped(this)
             }
-            resetAndCollapse()
+            resetAndCollapse(skipFinishAnimation = true)
         }
     }
 
     /** Complete: finish the SMART Live session, then inject. */
     private fun onConfirmClicked() {
         if (overlayWindowManager.overlayPendingFinalizing.value) return
+
+        // If the user hasn't said anything (no captured speech and no transcript), dismiss immediately
+        // with NO finishing animation instead of running a pointless finalize wait or swipe.
+        if (!sessionManager.hasSpeechToProcess) {
+            stopVoiceTyping(endedReason = "silent_complete")
+            resetAndCollapse(skipFinishAnimation = true)
+            return
+        }
+
+        val estimatedProcessingSec = sessionManager.estimateFinishProcessingSec()
         overlayWindowManager.overlayPendingFinalizing.value = true
         FloatingBubbleManager.setRecordingState(false)
         overlayWindowManager.overlayRecording.value = false
 
+        // Smart adaptive Pixel Glow finish: closing wings -> workload-paced glide -> wraps cleanly
+        // if wait is long -> ONLY swipes out & collapses AFTER text injection has actually landed.
+        if (FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW) {
+            pixelGlowCollapseJob?.cancel()
+            pixelGlowCollapseJob = null
+            pixelGlowExitDeferred?.cancel()
+            pixelGlowExitDeferred = null
+            overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal(
+                stage = PixelGlowFinishStage.FINALIZING_LIVE,
+                estimatedProcessingSec = estimatedProcessingSec
+            )
+        }
+
         pendingCompletionTimeoutJob?.cancel()
         pendingCompletionTimeoutJob = serviceScope.launch {
-            val textToInject = sessionManager.finishActivityAndAwaitTranscript()
+            val textToInject = sessionManager.finishActivityAndAwaitTranscript(
+                onBatchFallbackStarted = {
+                    if (FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW &&
+                        overlayWindowManager.overlayPendingFinalizing.value
+                    ) {
+                        overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal(
+                            stage = PixelGlowFinishStage.FINALIZING_BATCH,
+                            estimatedProcessingSec = maxOf(estimatedProcessingSec, 3.6f)
+                        )
+                    }
+                }
+            )
             downgradeMicrophoneForeground()
             if (!isActive) return@launch
             performInjectionAndClose(textToInject)
@@ -850,13 +960,24 @@ class FloatingBubbleService : Service() {
                 DictationAlerts.finalTextLost(this)
             }
             sessionLimitAutoFinish = false
-            resetAndCollapse()
+            resetAndCollapse(skipFinishAnimation = true)
             return
         }
 
         com.princeniithompson.rapcha.data.CustomVocabularyRepository.init(this)
         val textToInject = com.princeniithompson.rapcha.data.CustomVocabularyRepository
             .expandShortcutsInTranscript(rawTranscript)
+
+        // Signal INJECTING right as text injection starts so the glowing orb accelerates smoothly
+        // toward the right exit as text is about to land.
+        if (FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW &&
+            overlayWindowManager.overlayPendingFinalizing.value
+        ) {
+            val prev = overlayWindowManager.overlayFinishSignal.value
+            overlayWindowManager.overlayFinishSignal.value = prev.copy(
+                stage = PixelGlowFinishStage.INJECTING
+            )
+        }
 
         val spokenSeconds = overlayWindowManager.overlayElapsedSeconds.value
         // Injection verifies off the main thread. Collapse only after it returns.
@@ -889,24 +1010,55 @@ class FloatingBubbleService : Service() {
                 }
                 sessionLimitAutoFinish = false
             } finally {
-                resetAndCollapse()
+                resetAndCollapse(skipFinishAnimation = false)
             }
+        }
+    }
+
+    /**
+     * Signals Pixel Glow that text has actually landed (`INJECTED`), awaits the exact frame the
+     * glowing rainbow finishes swiping out the right edge and fading to alpha 0, then collapses
+     * the overlay window.
+     */
+    private fun triggerPixelGlowSwipeOutAndCollapse() {
+        if (pixelGlowCollapseJob?.isActive == true) return
+        overlayWindowManager.overlayPendingFinalizing.value = true
+        val exitDone = CompletableDeferred<Unit>()
+        pixelGlowExitDeferred = exitDone
+        val prev = overlayWindowManager.overlayFinishSignal.value
+        overlayWindowManager.overlayFinishSignal.value = prev.copy(
+            stage = PixelGlowFinishStage.INJECTED
+        )
+        pixelGlowCollapseJob = serviceScope.launch {
+            withTimeoutOrNull(900L) {
+                exitDone.await()
+            }
+            if (pixelGlowExitDeferred === exitDone) {
+                pixelGlowExitDeferred = null
+            }
+            overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal()
+            overlayWindowManager.overlayPendingFinalizing.value = false
+            if (overlayWindowManager.overlayExpanded.value &&
+                FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW &&
+                !overlayWindowManager.overlayRecording.value
+            ) {
+                overlayWindowManager.collapsePanel()
+            }
+            overlayWindowManager.updateOverlayVisibility(isSessionActive = false)
+            RapchaAccessibilityService.instance?.requestEvaluation()
         }
     }
 
     private fun onCancelClicked() {
         pendingCompletionTimeoutJob?.cancel()
         pendingCompletionTimeoutJob = null
-
         stopVoiceTyping(endedReason = "user_cancelled")
-        overlayWindowManager.overlayPendingFinalizing.value = false
         Toast.makeText(this, "Voice typing cancelled", Toast.LENGTH_SHORT).show()
-        resetAndCollapse()
+        resetAndCollapse(skipFinishAnimation = true)
     }
 
-    private fun resetAndCollapse() {
+    private fun resetAndCollapse(skipFinishAnimation: Boolean = false) {
         RapchaAccessibilityService.instance?.disarmInputConnectionKeepAlive()
-        overlayWindowManager.overlayPendingFinalizing.value = false
         overlayWindowManager.overlayRecording.value = false
         pendingCompletionTimeoutJob?.cancel()
         pendingCompletionTimeoutJob = null
@@ -914,8 +1066,23 @@ class FloatingBubbleService : Service() {
         sessionManager.clearTranscripts()
         connectionLostAlertSent = false
         sessionLimitAutoFinish = false
+
+        val isPixelGlowExpanded = FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW &&
+            overlayWindowManager.overlayExpanded.value
+        if (!skipFinishAnimation && isPixelGlowExpanded) {
+            triggerPixelGlowSwipeOutAndCollapse()
+            return
+        }
+
+        pixelGlowCollapseJob?.cancel()
+        pixelGlowCollapseJob = null
+        pixelGlowExitDeferred?.cancel()
+        pixelGlowExitDeferred = null
+        overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal()
+        overlayWindowManager.overlayPendingFinalizing.value = false
         overlayWindowManager.collapsePanel()
         overlayWindowManager.updateOverlayVisibility(isSessionActive = false)
+        RapchaAccessibilityService.instance?.requestEvaluation()
     }
 
     fun onKeyboardVisibilityChanged(isVisible: Boolean) {
@@ -927,6 +1094,13 @@ class FloatingBubbleService : Service() {
             }
         }
         overlayWindowManager.onKeyboardVisibilityChanged(isVisible, isBubbleSessionActive())
+    }
+
+    fun onScreenOffOrLocked() {
+        if (!componentsReady()) return
+        if (!isBubbleSessionActive()) {
+            overlayWindowManager.onKeyboardVisibilityChanged(isVisible = false, isSessionActive = false)
+        }
     }
 
     fun onFieldFocusChanged(isFocused: Boolean) {

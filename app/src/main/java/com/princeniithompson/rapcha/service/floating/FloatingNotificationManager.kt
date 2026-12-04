@@ -18,6 +18,7 @@ import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.LearningCandidate
 import com.princeniithompson.rapcha.data.VocabularyLearningEngine
 import com.princeniithompson.rapcha.service.FloatingBubbleService
+import com.princeniithompson.rapcha.service.TelescopeUndoNotificationReceiver
 import com.princeniithompson.rapcha.service.VocabularyNotificationReceiver
 import com.princeniithompson.rapcha.service.VocabularySpeechHelper
 
@@ -26,14 +27,17 @@ object FloatingNotificationManager {
     const val CHANNEL_ID = "voxstream_floating_channel"
     const val STATUS_CHANNEL_ID = "rapcha_bubble_status_channel"
     const val VOCAB_CHANNEL_ID = "rapcha_vocab_learning_channel"
+    const val TELESCOPE_UNDO_CHANNEL_ID = "rapcha_telescope_undo_channel"
     const val NOTIFICATION_ID = 2001
     const val RESTORE_NOTIFICATION_ID = 2002
     const val ATTENTION_NOTIFICATION_ID = 2003
     const val VOCAB_NOTIFICATION_ID = 2004
+    const val TELESCOPE_UNDO_NOTIFICATION_ID = 2005
 
     const val EXTRA_OPEN_DESTINATION = "com.princeniithompson.rapcha.extra.OPEN_DESTINATION"
     const val EXTRA_VOCAB_CANDIDATE_ID = "com.princeniithompson.rapcha.extra.VOCAB_CANDIDATE_ID"
     const val EXTRA_VOCAB_NOTIFICATION_ID = "com.princeniithompson.rapcha.extra.VOCAB_NOTIFICATION_ID"
+    const val EXTRA_UNDO_SNAPSHOT_ID = "com.princeniithompson.rapcha.extra.UNDO_SNAPSHOT_ID"
     const val DEST_KEEP_AWAKE = "keep_awake"
     const val DEST_ACCESSIBILITY_GUIDE = "accessibility_guide"
     const val DEST_VOCAB_REVIEW = "vocab_review"
@@ -63,9 +67,18 @@ object FloatingNotificationManager {
             ).apply {
                 description = "Asks to save new custom words or personal shortcuts after dictation"
             }
+            val undoChannel = NotificationChannel(
+                TELESCOPE_UNDO_CHANNEL_ID,
+                "Rapcha Magnifier Undo",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Offers a quick Undo button after the magnifier replaces text in a field"
+                enableVibration(false)
+            }
             notificationManager.createNotificationChannel(channel)
             notificationManager.createNotificationChannel(statusChannel)
             notificationManager.createNotificationChannel(vocabChannel)
+            notificationManager.createNotificationChannel(undoChannel)
         }
     }
 
@@ -282,6 +295,64 @@ object FloatingNotificationManager {
             nm.cancel(notificationId)
             nm.cancel(VOCAB_NOTIFICATION_ID)
             nm.cancel(VOCAB_NOTIFICATION_ID + 1)
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Posts a quiet heads-up Undo notification right after the magnifier replaces text in an
+     * editable field. Tapping either the Undo button or the banner restores the original text
+     * without stealing window focus and places the replaced version on the clipboard.
+     */
+    fun postTelescopeUndoNotification(
+        context: Context,
+        snapshot: TelescopeReplaceUndoManager.UndoSnapshot
+    ) {
+        if (!canPostNotifications(context)) return
+        createChannel(context)
+        try {
+            val undoIntent = Intent(context, TelescopeUndoNotificationReceiver::class.java).apply {
+                action = TelescopeUndoNotificationReceiver.ACTION_TELESCOPE_UNDO
+                putExtra(EXTRA_UNDO_SNAPSHOT_ID, snapshot.id)
+            }
+            val undoPending = PendingIntent.getBroadcast(
+                context,
+                TELESCOPE_UNDO_NOTIFICATION_ID,
+                undoIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val shortPreview = snapshot.injectedText.replace('\n', ' ').trim().take(54)
+            val bodyText = if (shortPreview.isNotEmpty()) {
+                "Tap Undo to restore original text. New version copies to clipboard."
+            } else {
+                "Tap Undo to bring back your original text."
+            }
+
+            val notification = NotificationCompat.Builder(context, TELESCOPE_UNDO_CHANNEL_ID)
+                .setContentTitle("Text replaced")
+                .setContentText(bodyText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentIntent(undoPending)
+                .setAutoCancel(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setTimeoutAfter(60_000L)
+                .addAction(0, "Undo", undoPending)
+                .build()
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.notify(TELESCOPE_UNDO_NOTIFICATION_ID, notification)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to post Telescope Undo notification", t)
+        }
+    }
+
+    fun cancelTelescopeUndoNotification(context: Context) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.cancel(TELESCOPE_UNDO_NOTIFICATION_ID)
         } catch (_: Throwable) {}
     }
 

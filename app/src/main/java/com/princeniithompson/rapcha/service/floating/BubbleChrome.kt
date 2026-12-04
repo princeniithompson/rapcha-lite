@@ -1,24 +1,33 @@
 package com.princeniithompson.rapcha.service.floating
 
 /**
- * v26: two bubbles again. Words is the original v24 bubble (FloatingDictationPopup). Mini is the
- * compact pill. The saved value lives in the v24 bubble_chrome_style preference
- * (activeContainer "words" or "mini"); older "original" and "compact" values still load.
+ * Floating bubble styles:
+ * - ORIGINAL ("words"): original v24 notched container (FloatingDictationPopup).
+ * - COMPACT ("mini"): compact pill (CompactRecordingBar).
+ * - PIXEL_GLOW ("pixel_glow"): Pixel-style voice-reactive radial-glow pill (PixelGlowOverlayPill).
+ * Saved in the v24 bubble_chrome_style preference; older "original" and "compact" values still load.
  */
 enum class BubbleChromeStyle {
     ORIGINAL,
-    COMPACT;
+    COMPACT,
+    PIXEL_GLOW;
 
-    /** Persisted activeContainer. words is original, mini is compact. */
-    fun stored(): String = if (this == COMPACT) MINI else WORDS
+    /** Persisted activeContainer. */
+    fun stored(): String = when (this) {
+        ORIGINAL -> WORDS
+        COMPACT -> MINI
+        PIXEL_GLOW -> PIXEL_GLOW_KEY
+    }
 
     companion object {
         const val WORDS = "words"
         const val MINI = "mini"
+        const val PIXEL_GLOW_KEY = "pixel_glow"
 
         fun fromStored(value: String?): BubbleChromeStyle {
             return when (value?.lowercase()) {
                 MINI, "compact" -> COMPACT
+                PIXEL_GLOW_KEY, "pixelglow", "pixel" -> PIXEL_GLOW
                 else -> ORIGINAL
             }
         }
@@ -26,17 +35,18 @@ enum class BubbleChromeStyle {
 }
 
 /**
- * Home top carousel: page 0 is the Words bubble, page 1 the Mini pill, then the stats pages.
- * It auto-advances after 19 s idle. Moving the carousel never changes the saved bubble;
- * only an explicit tap on a bubble page's bubble or its Use button does.
+ * Home top carousel: page 0 is the Words bubble, page 1 the Mini pill, page 2 Pixel Glow,
+ * then the stats pages. Auto-advances after 19 s idle. Moving the carousel never changes
+ * the saved bubble; only an explicit tap on a bubble card does.
  */
 object HomeCarouselPolicy {
     const val IDLE_PAGE_MS = 19_000L
     const val PAGE_WORDS_BUBBLE = 0
     const val PAGE_MINI_BUBBLE = 1
-    const val PAGE_WORDS_SPOKEN = 2
-    const val PAGE_WPM = 3
-    const val PAGE_COUNT = 4
+    const val PAGE_PIXEL_GLOW_BUBBLE = 2
+    const val PAGE_WORDS_SPOKEN = 3
+    const val PAGE_WPM = 4
+    const val PAGE_COUNT = 5
 
     fun nextPage(settledPage: Int): Int = (settledPage + 1) % PAGE_COUNT
 
@@ -45,11 +55,15 @@ object HomeCarouselPolicy {
     fun styleForPage(page: Int): BubbleChromeStyle? = when (page) {
         PAGE_WORDS_BUBBLE -> BubbleChromeStyle.ORIGINAL
         PAGE_MINI_BUBBLE -> BubbleChromeStyle.COMPACT
+        PAGE_PIXEL_GLOW_BUBBLE -> BubbleChromeStyle.PIXEL_GLOW
         else -> null
     }
 
-    fun pageFor(style: BubbleChromeStyle): Int =
-        if (style == BubbleChromeStyle.COMPACT) PAGE_MINI_BUBBLE else PAGE_WORDS_BUBBLE
+    fun pageFor(style: BubbleChromeStyle): Int = when (style) {
+        BubbleChromeStyle.ORIGINAL -> PAGE_WORDS_BUBBLE
+        BubbleChromeStyle.COMPACT -> PAGE_MINI_BUBBLE
+        BubbleChromeStyle.PIXEL_GLOW -> PAGE_PIXEL_GLOW_BUBBLE
+    }
 
     /** The saved bubble after the carousel moves. Only an explicit choice changes it. */
     fun styleAfter(current: BubbleChromeStyle, page: Int, explicitChoice: Boolean): BubbleChromeStyle {
@@ -59,7 +73,7 @@ object HomeCarouselPolicy {
 }
 
 /**
- * The compact pill.
+ * Overlay window geometry for the compact pill and Pixel Glow pill.
  * Compact sizes are taken from the phone screenshot at about 2.6 px/dp.
  * Cancel 48dp, pill 90x48dp, Complete 48dp, gaps 5dp.
  */
@@ -76,6 +90,16 @@ object BubbleChromeGeometry {
     const val IDLE_WINDOW_SIZE_DP = 48 + 2 * WINDOW_PADDING_DP // 72
     const val RECORDING_WINDOW_WIDTH_DP = 196 + 2 * WINDOW_PADDING_DP // 220
     const val RECORDING_WINDOW_HEIGHT_DP = 48 + 2 * WINDOW_PADDING_DP // 72
+    const val PIXEL_GLOW_PILL_HEIGHT_DP = 46
+    const val PIXEL_GLOW_DOCK_PADDING_H_DP = 6
+    const val PIXEL_GLOW_DOCK_PADDING_V_DP = 4
+    const val PIXEL_GLOW_DOCK_GAP_ABOVE_IME_DP = 2
+    const val PIXEL_GLOW_COMPACT_IME_GAP_DP = 6
+    const val PIXEL_GLOW_MAX_WIDTH_DP = 520
+    const val PIXEL_GLOW_FULL_IME_MIN_HEIGHT_DP = 140
+    const val PIXEL_GLOW_COMPACT_IME_MIN_HEIGHT_DP = 24
+    const val PIXEL_GLOW_FLOAT_WIDTH_DP = 320
+    const val PIXEL_GLOW_WINDOW_HEIGHT_DP = PIXEL_GLOW_PILL_HEIGHT_DP + 2 * PIXEL_GLOW_DOCK_PADDING_V_DP // 54
     const val SESSION_CAP_SECONDS = 600
 }
 

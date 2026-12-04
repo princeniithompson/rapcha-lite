@@ -81,7 +81,9 @@ import com.princeniithompson.rapcha.data.ToneRepository
 private enum class ModulesSubScreen {
     MAIN,
     CONFIGURE_TONE,
-    CONFIGURE_LANGUAGE
+    CONFIGURE_LANGUAGE,
+    CONFIGURE_REPLY,
+    PERSONA_HISTORY
 }
 
 @Composable
@@ -90,6 +92,7 @@ fun ModulesScreen(
     modifier: Modifier = Modifier
 ) {
     var subScreen by remember { mutableStateOf(ModulesSubScreen.MAIN) }
+    var activeHistoryPersonaId by remember { mutableStateOf<String?>(null) }
 
     when (subScreen) {
         ModulesSubScreen.MAIN -> {
@@ -99,6 +102,7 @@ fun ModulesScreen(
                     subScreen = when (moduleId) {
                         ToneRepository.MODULE_TONE -> ModulesSubScreen.CONFIGURE_TONE
                         ToneRepository.MODULE_TRANSLATE -> ModulesSubScreen.CONFIGURE_LANGUAGE
+                        ToneRepository.MODULE_REPLY -> ModulesSubScreen.CONFIGURE_REPLY
                         else -> ModulesSubScreen.MAIN
                     }
                 },
@@ -118,6 +122,30 @@ fun ModulesScreen(
                 onClose = { subScreen = ModulesSubScreen.MAIN },
                 modifier = modifier
             )
+        }
+        ModulesSubScreen.CONFIGURE_REPLY -> {
+            BackHandler { subScreen = ModulesSubScreen.MAIN }
+            ConfigureReplyScreen(
+                onClose = { subScreen = ModulesSubScreen.MAIN },
+                onOpenPersonaHistory = { personaId ->
+                    activeHistoryPersonaId = personaId
+                    subScreen = ModulesSubScreen.PERSONA_HISTORY
+                },
+                modifier = modifier
+            )
+        }
+        ModulesSubScreen.PERSONA_HISTORY -> {
+            BackHandler { subScreen = ModulesSubScreen.CONFIGURE_REPLY }
+            val personaId = activeHistoryPersonaId
+            if (personaId != null) {
+                PersonaHistoryCoachScreen(
+                    personaId = personaId,
+                    onBack = { subScreen = ModulesSubScreen.CONFIGURE_REPLY },
+                    modifier = modifier
+                )
+            } else {
+                subScreen = ModulesSubScreen.CONFIGURE_REPLY
+            }
         }
     }
 }
@@ -540,7 +568,7 @@ private fun ModuleInspectorCard(
 }
 
 @Composable
-private fun InspectorOutlineButton(
+internal fun InspectorOutlineButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     enabled: Boolean,
@@ -1148,7 +1176,7 @@ private fun SubConfigChipCloudScaffold(
 }
 
 @Composable
-private fun UndoRedoActionRow(
+internal fun UndoRedoActionRow(
     canUndo: Boolean,
     canRedo: Boolean,
     onUndo: () -> Unit,
@@ -1188,7 +1216,7 @@ private fun UndoRedoActionRow(
 }
 
 @Composable
-private fun CenteredAddCircleButton(
+internal fun CenteredAddCircleButton(
     contentDescription: String,
     onClick: () -> Unit,
     testTag: String,

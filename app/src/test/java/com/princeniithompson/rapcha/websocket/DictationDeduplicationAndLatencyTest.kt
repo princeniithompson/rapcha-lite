@@ -206,4 +206,120 @@ class DictationDeduplicationAndLatencyTest {
         assertEquals(1600, AudioRecorder.CHUNK_SIZE_BYTES)
         assertEquals(300, FloatingDictationSessionManager.MAX_AUDIO_QUEUE_CHUNKS)
     }
+
+    @Test
+    fun `stale live preview fails over in 3_5s while fresh preview keeps full SMART budget`() {
+        // Fresh preview (1.2s old) on a long utterance keeps full 11.5s budget
+        assertEquals(
+            11_500L,
+            GeminiLiveWebSocketClient.computeLiveFinalizeTimeoutMs(
+                recordingSeconds = 60,
+                smartMode = true,
+                hasLivePreview = true,
+                hasLocalBackup = true,
+                lastInterimAgeMs = 1_200L
+            )
+        )
+        // Stale preview (7.8s old, e.g. stream stalled mid-utterance) fast-fails at 3.5s
+        assertEquals(
+            GeminiLiveWebSocketClient.STALE_PREVIEW_FALLBACK_TIMEOUT_MS,
+            GeminiLiveWebSocketClient.computeLiveFinalizeTimeoutMs(
+                recordingSeconds = 60,
+                smartMode = true,
+                hasLivePreview = true,
+                hasLocalBackup = true,
+                lastInterimAgeMs = 7_840L
+            )
+        )
+        // Without local backup, never fast-fail even if preview is stale
+        assertEquals(
+            GeminiLiveWebSocketClient.FINAL_TRANSCRIPT_TIMEOUT_MS,
+            GeminiLiveWebSocketClient.computeLiveFinalizeTimeoutMs(
+                recordingSeconds = 60,
+                smartMode = true,
+                hasLivePreview = true,
+                hasLocalBackup = false,
+                lastInterimAgeMs = 9_000L
+            )
+        )
+    }
+
+    @Test
+    fun `connect watchdog cancels stuck connecting socket and triggers reconnect retry`() {
+        GeminiLiveWebSocketClient.debugSetActiveSocketCount(0)
+        val createdSockets = mutableListOf<WebSocket>()
+        val cancelledFlags = mutableListOf<Boolean>()
+        val capturedListeners = mutableListOf<WebSocketListener>()
+
+        val client = GeminiLiveWebSocketClient(
+            onSetupComplete = {},
+            onInterimTranscription = {},
+            onFinalizedTranscription = {},
+            onStateChanged = {},
+            onLog = { _, _, _, _ -> },
+            onError = {},
+            isSessionActive = { true },
+            isNetworkAvailable = { true },
+            okHttpClient = object : OkHttpClient() {
+                override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                    val idx = createdSockets.size
+                    cancelledFlags.add(false)
+                    capturedListeners.add(listener)
+                    val ws = object : WebSocket {
+                        override fun cancel() {
+                            cancelledFlags[idx] = true
+                            // Simulate OkHttp firing onFailure asynchronously after cancel()
+                            listener.onFailure(this, java.io.IOException("Canceled"), null)
+                        }
+                        override fun close(code: Int, reason: String?): Boolean = true
+                        override fun queueSize(): Long = 0L
+                        override fun request(): Request = request
+                        override fun send(text: String): Boolean = true
+                        override fun send(bytes: ByteString): Boolean = true
+                    }
+                    createdSockets.add(ws)
+                    return ws
+                }
+            }
+        )
+
+        // 1. Stuck before onOpen (TCP/TLS hang)
+        client.connect(apiKey = "test-api-key-valid-12345", smartMode = true)
+        assertEquals(1, createdSockets.size)
+        assertEquals("connecting", client.currentSocketStateLabel)
+
+        shadowOf(Looper.getMainLooper()).idleFor(
+            GeminiLiveWebSocketClient.CONNECT_SETUP_WATCHDOG_MS,
+            TimeUnit.MILLISECONDS
+        )
+
+        assertTrue("Stuck socket must be cancelled by watchdog", cancelledFlags[0])
+        assertEquals(1, client.totalReconnectAttemptsInSession)
+        assertEquals(0, GeminiLiveWebSocketClient.getActiveSocketCount())
+
+        // Advance past attempt-1 backoff (1000ms + up to 500ms jitter) -> 2nd socket opens
+        shadowOf(Looper.getMainLooper()).idleFor(2_000L, TimeUnit.MILLISECONDS)
+        assertEquals(2, createdSockets.size)
+
+        // 2. Socket opens (onOpen increments activeSocketCount) but setupComplete never arrives
+        val okResponse = Response.Builder()
+            .request(Request.Builder().url("https://generativelanguage.googleapis.com").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(101)
+            .message("Switching Protocols")
+            .build()
+        capturedListeners[1].onOpen(createdSockets[1], okResponse)
+        assertEquals(1, GeminiLiveWebSocketClient.getActiveSocketCount())
+
+        shadowOf(Looper.getMainLooper()).idleFor(
+            GeminiLiveWebSocketClient.CONNECT_SETUP_WATCHDOG_MS,
+            TimeUnit.MILLISECONDS
+        )
+        assertTrue("Socket stuck waiting for setupComplete must be cancelled", cancelledFlags[1])
+        assertEquals(2, client.totalReconnectAttemptsInSession)
+        assertEquals(0, GeminiLiveWebSocketClient.getActiveSocketCount())
+
+        client.disconnect()
+    }
 }
+

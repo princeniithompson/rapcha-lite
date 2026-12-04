@@ -57,7 +57,8 @@ class FloatingDictationSessionManager(
     private val onError: (errorMsg: String) -> Unit,
     private val onDurationTicked: (seconds: Int) -> Unit,
     private val onSessionLimit: (message: String, finalizeNow: Boolean) -> Unit = { _, _ -> },
-    private val onPreviewPhase: (InterimPreviewMonitor.Phase) -> Unit = {}
+    private val onPreviewPhase: (InterimPreviewMonitor.Phase) -> Unit = {},
+    private val onSpeechBandDbChanged: (db: Float) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "FloatingDictationMgr"
@@ -109,6 +110,40 @@ class FloatingDictationSessionManager(
     val localBackupBytes: Long get() = audioBackup.bytesWritten
     val hasLocalBackupSpeech: Boolean get() = audioBackup.hasSpeech
 
+    /**
+     * True if the session captured real speech or already received any transcript text.
+     * Aligned with [com.princeniithompson.rapcha.websocket.TranscriptAcceptance.isNearSilent]
+     * so silent sessions dismiss cleanly without a wasted finishing animation.
+     */
+    val hasSpeechToProcess: Boolean
+        get() = getFullTranscriptText().isNotBlank() || hasLocalBackupSpeech
+
+    /**
+     * Dynamically estimates how long finalization & polishing will take based on real session
+     * telemetry (uncommitted PCM length, total duration, live socket health, interim preview
+     * readiness, and Smart Mode) so Pixel Glow's finishing glide adapts smartly to workload.
+     */
+    fun estimateFinishProcessingSec(): Float {
+        refreshDurationFromClock()
+        val uncommittedSec = (audioBackup.bytesWritten.toFloat() / 32_000f).coerceAtLeast(0f)
+        val effectiveAudioSec = maxOf(uncommittedSec, durationSeconds.toFloat().coerceAtMost(600f) * 0.25f)
+        val ws = webSocketClient
+        val liveHealthy = ws != null && ws.isLiveStreamHealthyForFinalize && isNetworkAvailableNow()
+        val hasPreview = (ws?.hasReceivedLivePreview == true) || interimTranscript.isNotBlank()
+        val base = when {
+            !liveHealthy -> 3.4f
+            hasPreview -> 0.55f
+            else -> 1.35f
+        }
+        val durationFactor = when {
+            effectiveAudioSec <= 4f -> effectiveAudioSec * 0.06f
+            effectiveAudioSec <= 30f -> 0.24f + (effectiveAudioSec - 4f) * 0.045f
+            else -> 1.41f + ((effectiveAudioSec - 30f).coerceAtMost(300f)) * 0.014f
+        }
+        val smartFactor = if (activeSmartMode && effectiveAudioSec > 6f) 0.45f else 0f
+        return (base + durationFactor + smartFactor).coerceIn(0.45f, 8.0f)
+    }
+
     private val finalizedTranscript = StringBuilder()
     private var interimTranscript = ""
     private var sessionClock = DictationSessionClock()
@@ -122,6 +157,9 @@ class FloatingDictationSessionManager(
             }
         },
         onAmplitudeChanged = { amp -> onAmplitudeChanged(if (isRecording) amp.coerceIn(0f, 1f) else 0f) },
+        onSpeechBandDbChanged = { db ->
+            onSpeechBandDbChanged(if (isRecording) db else AudioRecorder.SILENCE_DB)
+        },
         onError = { err ->
             Log.e(TAG, "AudioRecorder error: $err")
             val failedSessionId = activeSessionId.get()
@@ -353,7 +391,9 @@ class FloatingDictationSessionManager(
      * User pressed Complete. Capture the tail, flush every queued chunk in order, send
      * activityEnd, and wait for the authoritative transcript.
      */
-    suspend fun finishActivityAndAwaitTranscript(): String {
+    suspend fun finishActivityAndAwaitTranscript(
+        onBatchFallbackStarted: () -> Unit = {}
+    ): String {
         if (!isRecording && webSocketClient == null) {
             return getFullTranscriptText()
         }
@@ -385,7 +425,8 @@ class FloatingDictationSessionManager(
             var liveHealthy = false
             var hadPreviewAtComplete = (ws?.hasReceivedLivePreview == true) || interimSnapshot.isNotEmpty()
             var liveTimeoutBudgetMs = 0L
-            val liveEligible = ws != null && ws.isLiveStreamHealthyForFinalize && networkUp
+            val liveEligible = ws != null && ws.isLiveStreamHealthyForFinalize && networkUp &&
+                (backupHasSpeech || hadPreviewAtComplete || committedBeforeFinish.isNotEmpty())
             if (liveEligible) {
                 withContext(Dispatchers.IO) { sender.flush(LiveSink(ws)) }
                 hadPreviewAtComplete = ws.hasReceivedLivePreview || interimSnapshot.isNotEmpty()
@@ -393,7 +434,8 @@ class FloatingDictationSessionManager(
                     recordingSeconds = durationSeconds,
                     smartMode = activeSmartMode,
                     hasLivePreview = hadPreviewAtComplete,
-                    hasLocalBackup = backupHasSpeech
+                    hasLocalBackup = backupHasSpeech,
+                    lastInterimAgeMs = ws.currentLastInterimAgeMs()
                 )
                 liveTimeoutBudgetMs = finalTimeout
                 liveText = ws.endActivityAndAwaitFinal(timeoutMs = finalTimeout).trim()
@@ -410,6 +452,7 @@ class FloatingDictationSessionManager(
             val wsDroppedAsNearSilent = ws?.lastPieceDroppedAsNearSilent == true
             val wsDisconnectedDuringFinalize = ws?.wasDisconnectedDuringFinalize == true
             val wsEndpointTimedOut = ws?.endpointTimedOut == true
+            val wsServerConfirmedEmpty = ws?.serverConfirmedEmptyAfterEnd == true
             val wsQueueAtEndBytes = ws?.wsQueueBytesAtActivityEnd ?: 0L
             val wsQueueAtDoneBytes = ws?.wsQueueBytesAtFinalizeDone ?: 0L
             val wsLastInterimAgeMs = ws?.lastInterimAgeAtEndMs ?: -1L
@@ -423,7 +466,11 @@ class FloatingDictationSessionManager(
             var batchBytes = 0
             var batchHttpCode = 0
             var batchAttempts = 0
-            if (!liveHealthy && backupHasSpeech && networkUp) {
+            val skipBatchBecauseLiveConfirmedEmpty = wsServerConfirmedEmpty &&
+                liveText.isEmpty() &&
+                interimSnapshot.isEmpty()
+            if (!liveHealthy && !skipBatchBecauseLiveConfirmedEmpty && backupHasSpeech && networkUp) {
+                onBatchFallbackStarted()
                 Log.i(
                     TAG,
                     "Live stream did not settle cleanly (setup=${ws?.setupComplete}, timedOut=${ws?.endpointTimedOut}); falling back to ${GeminiBatchTranscribeClient.MODEL}"
@@ -592,18 +639,17 @@ class FloatingDictationSessionManager(
         if (trimmed.isEmpty()) return
         val current = finalizedTranscript.toString().trim()
         if (current == trimmed || current.endsWith(" $trimmed")) return
+        val merged = TranscriptSeam.appendDeduplicated(current, trimmed)
         finalizedTranscript.clear()
-        finalizedTranscript.append(TranscriptSeam.append(current, trimmed))
+        finalizedTranscript.append(merged)
     }
 
     fun getFullTranscriptText(): String {
-        val sb = StringBuilder()
-        if (finalizedTranscript.isNotEmpty()) sb.append(finalizedTranscript)
-        if (interimTranscript.isNotEmpty()) {
-            if (sb.isNotEmpty() && !sb.endsWith(" ")) sb.append(" ")
-            sb.append(interimTranscript)
-        }
-        return sb.toString().trim()
+        val finalized = finalizedTranscript.toString().trim()
+        val interim = interimTranscript.trim()
+        if (interim.isEmpty()) return finalized
+        if (finalized.isEmpty()) return interim
+        return TranscriptSeam.appendDeduplicated(finalized, interim)
     }
 
     fun clearTranscripts() {

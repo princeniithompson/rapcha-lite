@@ -118,7 +118,7 @@ class TelescopeAndTonesTest {
         val byId = ToneRepository.modules.value.associateBy { it.id }
         assertFalse(byId[ToneRepository.MODULE_GRAMMAR]!!.isConfigurable)
         assertTrue(byId[ToneRepository.MODULE_TRANSLATE]!!.isConfigurable)
-        assertFalse(byId[ToneRepository.MODULE_REPLY]!!.isConfigurable)
+        assertTrue(byId[ToneRepository.MODULE_REPLY]!!.isConfigurable)
         assertTrue(byId[ToneRepository.MODULE_TONE]!!.isConfigurable)
 
         // Duplicate built-in module name rejected case-insensitively

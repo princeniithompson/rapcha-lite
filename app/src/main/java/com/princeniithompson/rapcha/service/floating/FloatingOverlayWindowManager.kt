@@ -4,19 +4,25 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
+import kotlin.math.hypot
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
@@ -28,6 +34,7 @@ import com.princeniithompson.rapcha.diagnostics.BubbleHealthRateLimiter
 import com.princeniithompson.rapcha.service.A11yRepairKind
 import com.princeniithompson.rapcha.service.A11yWatchdog
 import com.princeniithompson.rapcha.service.FloatingBubbleManager
+import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowFinishSignal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -128,15 +135,37 @@ class FloatingOverlayWindowManager(private val context: Context) {
     private var onLongPressBubbleCallback: () -> Unit = {}
     private var onRepairClickCallback: () -> Unit = {}
     private var onTelescopeInsertTextCallback: (String) -> Unit = {}
+    private var onPixelGlowFinishExitCompleteCallback: () -> Unit = {}
+
+    private data class PendingTelescopeRestore(
+        val snapshot: TelescopeActionRestoreSnapshot,
+        val highlightBounds: Rect?
+    )
 
     private val telescopeHighlightOverlay = TelescopeHighlightOverlay(context)
     private var telescopeActionOverlay: TelescopeActionOverlay? = null
+    private var telescopeMultiSelectOverlay: TelescopeMultiSelectOverlay? = null
+    private var telescopeUndoPillOverlay: TelescopeUndoPillOverlay? = null
+    private var activeUndoPillKind: TelescopeReplaceUndoManager.UndoKind? = null
+    private var pendingTelescopeRestore: PendingTelescopeRestore? = null
+    private var activeHighlightBounds: Rect? = null
+    private var lastDismissedHighlightBounds: Rect? = null
     @Volatile
     private var telescopeSnapshotNodes: List<ScreenTextNode> = emptyList()
+    @Volatile
+    private var lastTelescopeSnapshotNodes: List<ScreenTextNode> = emptyList()
     private val telescopeFocusTracker = TelescopeFocusTracker()
     private val telescopeDwellRunnable = Runnable { handleTelescopeDwellElapsed() }
+    private var isMultiSelectScrollAutoWakeArmed = false
+    private val multiSelectAutoWakeRunnable = Runnable {
+        if (!isMultiSelectScrollAutoWakeArmed) return@Runnable
+        disarmMultiSelectScrollAutoWake()
+        rescanScreenForMultiSelect()
+    }
     private var currentHighlightedNode: ScreenTextNode? = null
     private var isTelescopeDragging = false
+    @Volatile
+    private var isEnteringMultiSelect = false
     private var overlayHalfTucked = false
     private var wasHalfTuckedAtTouchDown = false
     private val revealInterpolator = OvershootInterpolator(1.2f)
@@ -153,6 +182,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
     val overlayRecording = MutableStateFlow(false)
     val overlayElapsedSeconds = MutableStateFlow(0)
     val overlayPendingFinalizing = MutableStateFlow(false)
+    val overlayFinishSignal = MutableStateFlow(PixelGlowFinishSignal())
     val overlayExpanded = MutableStateFlow(false)
     val overlayShrunk = MutableStateFlow(false)
     val overlayBubbleVisible = MutableStateFlow(false)
@@ -160,6 +190,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
     val overlayTranscript = MutableStateFlow("")
     /** 0..1 voice level that drives the glow. */
     val overlayAudioAmplitude = MutableStateFlow(0f)
+    /** 20 ms speech-band (200 Hz - 4 kHz) dB level read directly at 60 fps without extra Compose recompositions. */
+    val overlaySpeechBandDb = MutableStateFlow<Float?>(null)
+    private var isDraggingExpandedOverlay: Boolean = false
 
     private val shrinkRunnable = Runnable { applyShrink() }
 
@@ -171,7 +204,10 @@ class FloatingOverlayWindowManager(private val context: Context) {
     fun isWindowVisible(): Boolean = overlayView?.visibility == View.VISIBLE
 
     fun isTelescopeOverlayActive(): Boolean {
-        return isTelescopeDragging || (telescopeActionOverlay?.isShowing == true)
+        return isTelescopeDragging ||
+            isEnteringMultiSelect ||
+            (telescopeActionOverlay?.isShowing == true) ||
+            (telescopeMultiSelectOverlay?.isShowing == true)
     }
 
     fun shouldBeVisible(): Boolean {
@@ -201,7 +237,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
         onCompleteClick: () -> Unit,
         onLongPressBubble: () -> Unit = {},
         onRepairClick: () -> Unit = {},
-        onTelescopeInsertText: (String) -> Unit = {}
+        onTelescopeInsertText: (String) -> Unit = {},
+        onPixelGlowFinishExitComplete: () -> Unit = {}
     ) {
         onRingClickCallback = onRingClick
         onCancelClickCallback = onCancelClick
@@ -209,14 +246,57 @@ class FloatingOverlayWindowManager(private val context: Context) {
         onLongPressBubbleCallback = onLongPressBubble
         onRepairClickCallback = onRepairClick
         onTelescopeInsertTextCallback = onTelescopeInsertText
+        onPixelGlowFinishExitCompleteCallback = onPixelGlowFinishExitComplete
+
+        telescopeMultiSelectOverlay = TelescopeMultiSelectOverlay(
+            context = context,
+            onSelectionChanged = { combinedText, count ->
+                telescopeActionOverlay?.setMultiSelectState(
+                    active = true,
+                    combinedText = combinedText,
+                    selectedCount = count
+                )
+            },
+            onRequestScreenRescan = {
+                disarmMultiSelectScrollAutoWake()
+                rescanScreenForMultiSelect()
+            },
+            onScrollModeChanged = { isScrollMode, enteredBySwipe ->
+                if (isScrollMode) {
+                    armMultiSelectScrollAutoWake(enteredBySwipe = enteredBySwipe)
+                } else {
+                    disarmMultiSelectScrollAutoWake()
+                }
+            },
+            onClosed = {
+                isEnteringMultiSelect = false
+                disarmMultiSelectScrollAutoWake()
+                telescopeActionOverlay?.dismiss(notifyCaller = false)
+                currentHighlightedNode = null
+                activeHighlightBounds = null
+                lastTelescopeSnapshotNodes = emptyList()
+                telescopeHighlightOverlay.hideAndDetach()
+                resetInactivityTimer(keepShrunk = false)
+                updateOverlayVisibility(isSessionActive = overlayRecording.value || overlayExpanded.value)
+            }
+        )
 
         telescopeActionOverlay = TelescopeActionOverlay(
             context = context,
             onInsertText = { text -> onTelescopeInsertTextCallback(text) },
+            onEnterMultiSelect = { enterTelescopeMultiSelectMode() },
+            onUnhandledResultDismissed = { snapshot -> handleTelescopeUnhandledDismiss(snapshot) },
             onDismissed = {
+                isEnteringMultiSelect = false
+                disarmMultiSelectScrollAutoWake()
+                telescopeMultiSelectOverlay?.dismiss(notifyCaller = false)
+                lastDismissedHighlightBounds = (currentHighlightedNode?.bounds ?: activeHighlightBounds)?.let { Rect(it) }
                 currentHighlightedNode = null
+                activeHighlightBounds = null
+                lastTelescopeSnapshotNodes = emptyList()
                 telescopeHighlightOverlay.hideAndDetach()
                 resetInactivityTimer(keepShrunk = false)
+                updateOverlayVisibility(isSessionActive = overlayRecording.value || overlayExpanded.value)
             }
         )
 
@@ -271,7 +351,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
 
         val safeContext = createFontWeightSafeContext(context)
-        val rootContainer = FrameLayout(safeContext).apply {
+        val rootContainer = ExpandedOverlayDragFrameLayout(safeContext).apply {
             isFocusable = false
             isFocusableInTouchMode = false
             isHapticFeedbackEnabled = false
@@ -367,11 +447,14 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 mainHandler.removeCallbacks(telescopeDwellRunnable)
                 isTelescopeDragging = false
                 val selectedNode = currentHighlightedNode
+                val snapshotForMultiSelect = telescopeSnapshotNodes
                 telescopeFocusTracker.reset()
                 telescopeSnapshotNodes = emptyList()
                 syncIdleBubbleState()
 
                 if (selectedNode != null) {
+                    lastTelescopeSnapshotNodes = snapshotForMultiSelect
+                    activeHighlightBounds = Rect(selectedNode.bounds)
                     // Keep highlight on text, return lifesaver ring to resting position, open Action Bar
                     telescopeHighlightOverlay.showHighlight(selectedNode.bounds)
                     dragSnapHandler.animateReturnToRestingPosition(
@@ -384,6 +467,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     )
                     telescopeActionOverlay?.show(selectedNode.text, selectedNode.bounds)
                 } else {
+                    lastTelescopeSnapshotNodes = emptyList()
                     // Clean bubble move: no text node locked -> snap to nearest edge, do NOT open Action Bar.
                     telescopeHighlightOverlay.hideAndDetach()
                     dragSnapHandler.handleOverlayDragEnd(
@@ -437,11 +521,6 @@ class FloatingOverlayWindowManager(private val context: Context) {
         scope.launch {
             FloatingBubbleManager.imeTopPx.collect { imeTop ->
                 dragSnapHandler.updateImeTopPx(imeTop)
-                // Only dock the expanded recording bar above the keyboard; the collapsed
-                // lifesaver bubble stays put at its saved Y without jumping over keys.
-                if (imeTop > 0 && overlayExpanded.value && (shouldBeVisible() || isWindowVisible())) {
-                    syncVerticalPositionForKeyboard(imeTop)
-                }
             }
         }
         scope.launch {
@@ -576,17 +655,200 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
     }
 
+    private fun enterTelescopeMultiSelectMode() {
+        val multiOverlay = telescopeMultiSelectOverlay ?: return
+        val actionOverlay = telescopeActionOverlay ?: return
+        if (!actionOverlay.isShowing || multiOverlay.isShowing || isEnteringMultiSelect) return
+
+        isEnteringMultiSelect = true
+        val initialNode = currentHighlightedNode
+        val fallbackNodes = lastTelescopeSnapshotNodes
+        val topBarClearancePx = (
+            TelescopeOverlayLayoutMath.MULTI_SELECT_TOP_BAR_CLEARANCE_DP *
+                context.resources.displayMetrics.density
+            ).toInt()
+        telescopeHighlightOverlay.hideAndDetach()
+        actionOverlay.dockForMultiSelect(
+            targetBounds = initialNode?.bounds,
+            topBarClearancePx = topBarClearancePx
+        )
+
+        val scope = overlayScope
+        if (scope != null) {
+            scope.launch(Dispatchers.Default) {
+                val a11y = com.princeniithompson.rapcha.service.RapchaAccessibilityService.instance
+                // Auto-dismiss soft keyboard if open, then wait for IME hide + chat layout settle
+                // so message bounding boxes are 100% aligned (never captured mid-slide).
+                val dismissedIme = a11y?.dismissSoftKeyboardIfVisible() == true
+                if (dismissedIme) {
+                    var waitedMs = 0L
+                    while (waitedMs < 360L && a11y?.hasVisibleImeWindow() == true) {
+                        kotlinx.coroutines.delay(40L)
+                        waitedMs += 40L
+                    }
+                    // Give RecyclerView / chat list a brief beat to finish settling after IME closes
+                    kotlinx.coroutines.delay(150L)
+                }
+
+                val liveNodes = a11y?.captureVisibleTextNodes().orEmpty()
+                val resolvedNodes = if (liveNodes.isNotEmpty()) liveNodes else fallbackNodes
+                mainHandler.post {
+                    isEnteringMultiSelect = false
+                    if (!actionOverlay.isShowing) return@post
+                    // Strict once-only Z-order:
+                    // 1. MultiSelectCanvasView (bottom)
+                    // 2. Freshly mounted TelescopeActionOverlay in smart TOP/BOTTOM dock (middle)
+                    // 3. MultiSelectTopBar (top)
+                    multiOverlay.show(
+                        initialNode = initialNode,
+                        screenNodes = resolvedNodes,
+                        onBeforeAttachTopBar = {
+                            actionOverlay.remountFreshForMultiSelect(
+                                targetBounds = initialNode?.bounds,
+                                topBarClearancePx = topBarClearancePx
+                            )
+                        }
+                    )
+                }
+            }
+        } else {
+            isEnteringMultiSelect = false
+            multiOverlay.show(
+                initialNode = initialNode,
+                screenNodes = fallbackNodes,
+                onBeforeAttachTopBar = {
+                    actionOverlay.remountFreshForMultiSelect(
+                        targetBounds = initialNode?.bounds,
+                        topBarClearancePx = topBarClearancePx
+                    )
+                }
+            )
+        }
+    }
+
+    private fun armMultiSelectScrollAutoWake(enteredBySwipe: Boolean) {
+        mainHandler.removeCallbacks(multiSelectAutoWakeRunnable)
+        isMultiSelectScrollAutoWakeArmed = true
+        com.princeniithompson.rapcha.service.RapchaAccessibilityService.instance
+            ?.setMultiSelectScrollListener {
+                mainHandler.post {
+                    if (!isMultiSelectScrollAutoWakeArmed) return@post
+                    mainHandler.removeCallbacks(multiSelectAutoWakeRunnable)
+                    mainHandler.postDelayed(
+                        multiSelectAutoWakeRunnable,
+                        ScrollAutoWakePolicy.SCROLL_SETTLE_DELAY_MS
+                    )
+                }
+            }
+        if (enteredBySwipe) {
+            mainHandler.postDelayed(
+                multiSelectAutoWakeRunnable,
+                ScrollAutoWakePolicy.SWIPE_FALLBACK_WAKE_DELAY_MS
+            )
+        }
+    }
+
+    private fun disarmMultiSelectScrollAutoWake() {
+        isMultiSelectScrollAutoWakeArmed = false
+        mainHandler.removeCallbacks(multiSelectAutoWakeRunnable)
+        com.princeniithompson.rapcha.service.RapchaAccessibilityService.instance
+            ?.setMultiSelectScrollListener(null)
+    }
+
+    private fun rescanScreenForMultiSelect() {
+        val multiOverlay = telescopeMultiSelectOverlay ?: return
+        if (!multiOverlay.isShowing) return
+        val scope = overlayScope ?: return
+        scope.launch(Dispatchers.Default) {
+            val freshNodes = com.princeniithompson.rapcha.service.RapchaAccessibilityService.instance
+                ?.captureVisibleTextNodes()
+                .orEmpty()
+            mainHandler.post {
+                if (!multiOverlay.isShowing) return@post
+                // Canvas is already below both Compose overlays; never detach/reattach them!
+                multiOverlay.applyRescannedNodes(freshNodes)
+            }
+        }
+    }
+
     fun dismissTelescopeWorkspace() {
+        isEnteringMultiSelect = false
+        disarmMultiSelectScrollAutoWake()
         mainHandler.removeCallbacks(telescopeDwellRunnable)
         telescopeFocusTracker.reset()
         currentHighlightedNode = null
+        activeHighlightBounds = null
+        lastDismissedHighlightBounds = null
+        clearPendingTelescopeRestore(dismissRestorePill = true)
         telescopeSnapshotNodes = emptyList()
+        lastTelescopeSnapshotNodes = emptyList()
         if (isTelescopeDragging) {
             isTelescopeDragging = false
             syncIdleBubbleState()
         }
+        telescopeMultiSelectOverlay?.dismiss(notifyCaller = false)
         telescopeActionOverlay?.dismiss(notifyCaller = false)
         telescopeHighlightOverlay.hideAndDetach()
+    }
+
+    private fun clearPendingTelescopeRestore(dismissRestorePill: Boolean) {
+        pendingTelescopeRestore = null
+        if (dismissRestorePill && activeUndoPillKind == TelescopeReplaceUndoManager.UndoKind.RESTORE_CARD) {
+            telescopeUndoPillOverlay?.dismiss()
+            telescopeUndoPillOverlay = null
+            activeUndoPillKind = null
+        }
+    }
+
+    private fun handleTelescopeUnhandledDismiss(snapshot: TelescopeActionRestoreSnapshot) {
+        val savedHighlightBounds = lastDismissedHighlightBounds
+        lastDismissedHighlightBounds = null
+        pendingTelescopeRestore = PendingTelescopeRestore(
+            snapshot = snapshot,
+            highlightBounds = savedHighlightBounds
+        )
+        val pillSnapshot = TelescopeReplaceUndoManager.UndoSnapshot(
+            id = snapshot.id,
+            originalText = "",
+            injectedText = snapshot.uiState.resultText.orEmpty(),
+            targetPackage = "",
+            createdAtMs = System.currentTimeMillis(),
+            kind = TelescopeReplaceUndoManager.UndoKind.RESTORE_CARD
+        )
+        mainHandler.post {
+            telescopeUndoPillOverlay?.dismiss()
+            activeUndoPillKind = TelescopeReplaceUndoManager.UndoKind.RESTORE_CARD
+            val pill = TelescopeUndoPillOverlay(
+                context = context,
+                onUndoClicked = { snapshotId -> handleTelescopeRestoreClicked(snapshotId) },
+                onDismissedWithoutUndo = { snapshotId ->
+                    if (pendingTelescopeRestore?.snapshot?.id == snapshotId) {
+                        pendingTelescopeRestore = null
+                    }
+                    if (activeUndoPillKind == TelescopeReplaceUndoManager.UndoKind.RESTORE_CARD) {
+                        activeUndoPillKind = null
+                    }
+                }
+            )
+            telescopeUndoPillOverlay = pill
+            pill.show(pillSnapshot)
+        }
+    }
+
+    private fun handleTelescopeRestoreClicked(snapshotId: String) {
+        val pending = pendingTelescopeRestore ?: return
+        if (pending.snapshot.id != snapshotId) return
+        pendingTelescopeRestore = null
+        activeUndoPillKind = null
+
+        val ageMs = (SystemClock.elapsedRealtime() - pending.snapshot.createdAtElapsedMs).coerceAtLeast(0L)
+        if (ageMs > TelescopeUndoPillOverlay.AUTO_DISMISS_MS) return
+
+        pending.highlightBounds?.let { bounds ->
+            activeHighlightBounds = Rect(bounds)
+            telescopeHighlightOverlay.showHighlight(bounds)
+        }
+        telescopeActionOverlay?.restore(pending.snapshot)
     }
 
     private fun wakeFromHalfTuck(animatePosition: Boolean) {
@@ -687,31 +949,301 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
     }
 
-    private fun syncVerticalPositionForKeyboard(imeTopPx: Int) {
-        val lp = layoutParams ?: return
-        val view = overlayView ?: return
-        val density = context.resources.displayMetrics.density
-        val isExpanded = overlayExpanded.value
-        val estWindowHeightPx = when {
-            !isExpanded -> (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
-            FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.COMPACT ->
-                (BubbleChromeGeometry.RECORDING_WINDOW_HEIGHT_DP * density).toInt()
-            else -> (190 * density).toInt()
-        }
-        val nextY = dragSnapHandler.resolveYForWindow(
-            windowHeightPx = estWindowHeightPx,
-            isExpanded = isExpanded,
-            imeTopPx = imeTopPx
-        )
-        if (lp.y == nextY) return
-        lp.y = nextY
-        if (view.isAttachedToWindow) {
-            try {
-                windowManager?.updateViewLayout(view, lp)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed syncing overlay Y to keyboard bounds", e)
+    private fun isRawDraggableExpandedChrome(): Boolean {
+        if (!overlayExpanded.value || overlayPendingFinalizing.value) return false
+        val chrome = FloatingBubbleManager.bubbleChrome.value
+        return chrome == BubbleChromeStyle.PIXEL_GLOW || chrome == BubbleChromeStyle.COMPACT
+    }
+
+    /**
+     * Handles 1:1 full-screen drags for expanded Pixel Glow and Compact (Mini) containers using
+     * screen-absolute `MotionEvent.rawX`/`rawY` (zero window-origin coordinate jitter), allowing
+     * them to glide smoothly anywhere on screen — including directly over the keyboard — and stay
+     * right where dropped while keeping taps on Cancel and Complete 100% crisp.
+     */
+    private inner class ExpandedOverlayDragFrameLayout(ctx: Context) : FrameLayout(ctx) {
+        private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+        private var trackingTouch = false
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var startLpX = 0
+        private var startLpY = 0
+        private var activeBounds: PixelGlowPositionMath.FloatBounds? = null
+
+        private fun computeActiveDragBounds(lp: WindowManager.LayoutParams): PixelGlowPositionMath.FloatBounds {
+            return when (FloatingBubbleManager.bubbleChrome.value) {
+                BubbleChromeStyle.PIXEL_GLOW -> computePixelGlowFloatBounds()
+                BubbleChromeStyle.COMPACT -> computeCompactDragBounds(lp)
+                BubbleChromeStyle.ORIGINAL -> computeCompactDragBounds(lp)
             }
         }
+
+        private fun beginTouchTracking(ev: MotionEvent, lp: WindowManager.LayoutParams) {
+            trackingTouch = true
+            isDraggingExpandedOverlay = false
+            downRawX = ev.rawX
+            downRawY = ev.rawY
+            startLpX = lp.x
+            startLpY = lp.y
+            activeBounds = computeActiveDragBounds(lp)
+        }
+
+        private fun startActiveDrag(ev: MotionEvent, lp: WindowManager.LayoutParams) {
+            isDraggingExpandedOverlay = true
+            dragSnapHandler.cancel()
+            if (lp.x != startLpX || lp.y != startLpY) {
+                startLpX = lp.x
+                startLpY = lp.y
+                downRawX = ev.rawX
+                downRawY = ev.rawY
+            }
+            resetInactivityTimer(keepShrunk = true)
+            applyRawExpandedDrag(lp, ev.rawX - downRawX, ev.rawY - downRawY)
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (!isRawDraggableExpandedChrome()) {
+                trackingTouch = false
+                isDraggingExpandedOverlay = false
+                return super.onInterceptTouchEvent(ev)
+            }
+            val lp = this@FloatingOverlayWindowManager.layoutParams ?: return super.onInterceptTouchEvent(ev)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    beginTouchTracking(ev, lp)
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!trackingTouch) {
+                        beginTouchTracking(ev, lp)
+                    }
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (!isDraggingExpandedOverlay && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                        startActiveDrag(ev, lp)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    trackingTouch = false
+                    isDraggingExpandedOverlay = false
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val lp = this@FloatingOverlayWindowManager.layoutParams
+            if (lp == null || (!isRawDraggableExpandedChrome() && !isDraggingExpandedOverlay)) {
+                trackingTouch = false
+                isDraggingExpandedOverlay = false
+                return super.onTouchEvent(event)
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    beginTouchTracking(event, lp)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!isRawDraggableExpandedChrome()) {
+                        if (isDraggingExpandedOverlay) {
+                            finishExpandedDrag(lp)
+                        } else {
+                            trackingTouch = false
+                            activeBounds = null
+                        }
+                        return true
+                    }
+                    if (!trackingTouch) {
+                        beginTouchTracking(event, lp)
+                    }
+                    if (!isDraggingExpandedOverlay) {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        if (hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                            startActiveDrag(event, lp)
+                        }
+                    } else {
+                        applyRawExpandedDrag(lp, event.rawX - downRawX, event.rawY - downRawY)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isDraggingExpandedOverlay) {
+                        finishExpandedDrag(lp)
+                    } else {
+                        trackingTouch = false
+                        activeBounds = null
+                    }
+                    return true
+                }
+            }
+            return true
+        }
+
+        private fun applyRawExpandedDrag(lp: WindowManager.LayoutParams, dx: Float, dy: Float) {
+            val bounds = activeBounds ?: computeActiveDragBounds(lp).also { activeBounds = it }
+            val nextX = (startLpX + dx.toInt()).coerceIn(bounds.minX, bounds.maxX)
+            val nextY = (startLpY + dy.toInt()).coerceIn(bounds.minY, bounds.maxY)
+            if (lp.x == nextX && lp.y == nextY) return
+            lp.x = nextX
+            lp.y = nextY
+            val view = overlayView ?: return
+            if (view.isAttachedToWindow) {
+                try {
+                    windowManager?.updateViewLayout(view, lp)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed updating expanded overlay drag position", e)
+                }
+            }
+        }
+
+        private fun finishExpandedDrag(lp: WindowManager.LayoutParams) {
+            trackingTouch = false
+            isDraggingExpandedOverlay = false
+            val bounds = activeBounds ?: computeActiveDragBounds(lp)
+            activeBounds = null
+            when (FloatingBubbleManager.bubbleChrome.value) {
+                BubbleChromeStyle.PIXEL_GLOW -> dragSnapHandler.savePixelGlowFloatPosition(lp.x, lp.y, bounds)
+                BubbleChromeStyle.COMPACT -> dragSnapHandler.saveCompactPosition(lp.x, lp.y, bounds)
+                BubbleChromeStyle.ORIGINAL -> dragSnapHandler.saveOriginalPositionY(lp.y, bounds.minY, bounds.maxY)
+            }
+            resetInactivityTimer(keepShrunk = true)
+        }
+    }
+
+    private fun resolveScreenSizePx(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val bounds = windowManager?.currentWindowMetrics?.bounds
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val dm = context.resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    private fun resolveSafeVerticalInsetsPx(): Pair<Int, Int> {
+        val density = context.resources.displayMetrics.density
+        val minTopPx = (36 * density).toInt()
+        val minBottomPx = (16 * density).toInt()
+        val extraPadPx = (8 * density).toInt()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val insets = windowManager?.currentWindowMetrics?.windowInsets
+                    ?.getInsetsIgnoringVisibility(
+                        WindowInsets.Type.statusBars() or
+                            WindowInsets.Type.displayCutout() or
+                            WindowInsets.Type.navigationBars()
+                    )
+                if (insets != null) {
+                    val top = maxOf(insets.top, minTopPx) + extraPadPx
+                    val bottom = maxOf(insets.bottom, minBottomPx) + extraPadPx
+                    return top to bottom
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val statusResId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val statusPx = if (statusResId > 0) context.resources.getDimensionPixelSize(statusResId) else minTopPx
+        val navResId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        val navPx = if (navResId > 0) context.resources.getDimensionPixelSize(navResId) else minBottomPx
+        return (maxOf(statusPx, minTopPx) + extraPadPx) to (maxOf(navPx, minBottomPx) + extraPadPx)
+    }
+
+    private fun computePixelGlowConstantWidthPx(screenWidthPx: Int): Int {
+        val density = context.resources.displayMetrics.density
+        val horizontalMarginPx = (BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_H_DP * density).toInt()
+        val maxWidthPx = (BubbleChromeGeometry.PIXEL_GLOW_MAX_WIDTH_DP * density).toInt()
+        return PixelGlowPositionMath.computeConstantPillWidthPx(
+            screenWidthPx = screenWidthPx,
+            horizontalMarginPx = horizontalMarginPx,
+            maxPillWidthPx = maxWidthPx
+        )
+    }
+
+    private fun computePixelGlowFloatBounds(): PixelGlowPositionMath.FloatBounds {
+        val density = context.resources.displayMetrics.density
+        val (screenW, screenH) = resolveScreenSizePx()
+        val (topInset, bottomInset) = resolveSafeVerticalInsetsPx()
+        val constantWidth = computePixelGlowConstantWidthPx(screenW)
+        val windowHeight = (BubbleChromeGeometry.PIXEL_GLOW_WINDOW_HEIGHT_DP * density).toInt()
+        val horizontalMargin = (BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_H_DP * density).toInt()
+        return PixelGlowPositionMath.computeFloatBounds(
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            floatWidthPx = constantWidth,
+            windowHeightPx = windowHeight,
+            horizontalMarginPx = horizontalMargin,
+            topInsetPx = topInset,
+            bottomInsetPx = bottomInset
+        )
+    }
+
+    private fun computeCompactDragBounds(lp: WindowManager.LayoutParams): PixelGlowPositionMath.FloatBounds {
+        val density = context.resources.displayMetrics.density
+        val (screenW, screenH) = resolveScreenSizePx()
+        val (topInset, bottomInset) = resolveSafeVerticalInsetsPx()
+        val windowWidth = if (lp.width > 0) lp.width else (BubbleChromeGeometry.RECORDING_WINDOW_WIDTH_DP * density).toInt()
+        val windowHeight = if (lp.height > 0) lp.height else (BubbleChromeGeometry.RECORDING_WINDOW_HEIGHT_DP * density).toInt()
+        return PixelGlowPositionMath.computeFloatBounds(
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            floatWidthPx = windowWidth,
+            windowHeightPx = windowHeight,
+            horizontalMarginPx = 0,
+            topInsetPx = topInset,
+            bottomInsetPx = bottomInset
+        )
+    }
+
+    private fun applyPixelGlowInitialLayout(lp: WindowManager.LayoutParams) {
+        val density = context.resources.displayMetrics.density
+        val (screenW, screenH) = resolveScreenSizePx()
+        val constantWidth = computePixelGlowConstantWidthPx(screenW)
+        val windowHeight = (BubbleChromeGeometry.PIXEL_GLOW_WINDOW_HEIGHT_DP * density).toInt()
+        val bounds = computePixelGlowFloatBounds()
+        val startAboveKeyboard = FloatingBubbleManager.isPixelGlowStartAboveKeyboardSync(context)
+
+        val (targetX, targetY) = if (!startAboveKeyboard && dragSnapHandler.hasPixelGlowCustomFloatPos) {
+            dragSnapHandler.resolveSavedPositionInBounds(
+                bounds = bounds,
+                xRatio = dragSnapHandler.pixelGlowFloatXRatio,
+                yRatio = dragSnapHandler.pixelGlowFloatYRatio
+            )
+        } else {
+            val centerX = ((screenW - constantWidth) / 2).coerceIn(bounds.minX, bounds.maxX)
+            val imeState = FloatingBubbleManager.imeWindowState.value
+            val fullKeyboardMinHeightPx = (BubbleChromeGeometry.PIXEL_GLOW_FULL_IME_MIN_HEIGHT_DP * density).toInt()
+            val liveImeTop = when {
+                imeState.isVisible && imeState.topPx > 0 && imeState.heightPx >= fullKeyboardMinHeightPx -> imeState.topPx
+                !imeState.isVisible && FloatingBubbleManager.imeTopPx.value > 0 -> FloatingBubbleManager.imeTopPx.value
+                else -> 0
+            }
+            val effectiveImeTop = when {
+                liveImeTop > 0 -> liveImeTop
+                FloatingBubbleManager.lastKnownKeyboardTopPx > 0 -> FloatingBubbleManager.lastKnownKeyboardTopPx
+                imeState.isVisible && imeState.topPx > 0 -> imeState.topPx
+                else -> 0
+            }
+            val gapAboveImePx = (BubbleChromeGeometry.PIXEL_GLOW_DOCK_GAP_ABOVE_IME_DP * density).toInt()
+            val defaultY = if (effectiveImeTop > 0) {
+                (effectiveImeTop - windowHeight - gapAboveImePx).coerceIn(bounds.minY, bounds.maxY)
+            } else {
+                (screenH * 0.56f).toInt().coerceIn(bounds.minY, bounds.maxY)
+            }
+            centerX to defaultY
+        }
+
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.width = constantWidth
+        lp.height = windowHeight
+        lp.x = targetX
+        lp.y = targetY
     }
 
     private fun ensureExpandedComposeViewAttached() {
@@ -732,6 +1264,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
             setContent {
                 val recording by overlayRecording.collectAsState()
                 val pendingFinalizing by overlayPendingFinalizing.collectAsState()
+                val finishSignal by overlayFinishSignal.collectAsState()
                 val isExpanded by overlayExpanded.collectAsState()
                 val isShrunk by overlayShrunk.collectAsState()
                 val elapsedSeconds by overlayElapsedSeconds.collectAsState()
@@ -743,14 +1276,18 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 FloatingOverlayContent(
                     recording = recording,
                     pendingFinalizing = pendingFinalizing,
+                    finishSignal = finishSignal,
+                    onFinishExitComplete = onPixelGlowFinishExitCompleteCallback,
                     isExpanded = isExpanded,
                     isShrunk = isShrunk,
                     isSnappedToRight = dragSnapHandler.isSnappedToRight,
                     elapsedSeconds = elapsedSeconds,
                     transcript = transcript,
                     audioAmplitude = audioAmplitude,
+                    speechBandDbProvider = { overlaySpeechBandDb.value },
                     bubbleVisible = bubbleVisible,
                     lowPower = useLowPower,
+                    isDockedAboveKeyboard = false,
                     repairKind = repairKind,
                     onRepairClick = onRepairClickCallback,
                     onRingClick = onRingClickCallback,
@@ -762,17 +1299,29 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     },
                     onDrag = { dx, dy ->
                         val lp = this@FloatingOverlayWindowManager.layoutParams ?: return@FloatingOverlayContent
+                        val activeChrome = FloatingBubbleManager.bubbleChrome.value
+                        // Pixel Glow and Compact (Mini) dragging are handled natively in
+                        // ExpandedOverlayDragFrameLayout via screen-absolute rawX/rawY.
+                        if (activeChrome == BubbleChromeStyle.PIXEL_GLOW || activeChrome == BubbleChromeStyle.COMPACT) {
+                            return@FloatingOverlayContent
+                        }
                         dragSnapHandler.handleOverlayDrag(
                             dx = dx,
                             dy = dy,
                             isExpanded = overlayExpanded.value,
                             lp = lp,
                             windowManager = windowManager,
-                            overlayView = overlayView
+                            overlayView = overlayView,
+                            freeVerticalDrag = true
                         )
                     },
                     onDragEnd = {
                         val lp = this@FloatingOverlayWindowManager.layoutParams ?: return@FloatingOverlayContent
+                        val activeChrome = FloatingBubbleManager.bubbleChrome.value
+                        if (activeChrome == BubbleChromeStyle.PIXEL_GLOW || activeChrome == BubbleChromeStyle.COMPACT) {
+                            resetInactivityTimer(keepShrunk = true)
+                            return@FloatingOverlayContent
+                        }
                         dragSnapHandler.handleOverlayDragEnd(
                             isExpanded = overlayExpanded.value,
                             lp = lp,
@@ -985,33 +1534,66 @@ class FloatingOverlayWindowManager(private val context: Context) {
         val displayMetrics = context.resources.displayMetrics
         val density = displayMetrics.density
 
-        val isCompact = FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.COMPACT
+        val activeChrome = FloatingBubbleManager.bubbleChrome.value
         val edgeMarginPx = (BubbleChromeGeometry.EDGE_MARGIN_DP * density).toInt()
         val windowPaddingPx = (BubbleChromeGeometry.WINDOW_PADDING_DP * density).toInt()
-        val estHeightPx: Int
-        if (isCompact) {
-            val windowWidth = (BubbleChromeGeometry.RECORDING_WINDOW_WIDTH_DP * density).toInt()
-            val windowHeight = (BubbleChromeGeometry.RECORDING_WINDOW_HEIGHT_DP * density).toInt()
-            lp.width = windowWidth
-            lp.height = windowHeight
-            lp.x = if (dragSnapHandler.isSnappedToRight) {
-                (displayMetrics.widthPixels - windowWidth - edgeMarginPx + windowPaddingPx).coerceAtLeast(0)
-            } else {
-                (edgeMarginPx - windowPaddingPx).coerceAtLeast(0)
+        isDraggingExpandedOverlay = false
+        when (activeChrome) {
+            BubbleChromeStyle.PIXEL_GLOW -> {
+                applyPixelGlowInitialLayout(lp)
             }
-            estHeightPx = windowHeight
-        } else {
-            lp.width = WindowManager.LayoutParams.MATCH_PARENT
-            lp.height = WindowManager.LayoutParams.WRAP_CONTENT
-            lp.x = 0
-            estHeightPx = (190 * density).toInt()
+            BubbleChromeStyle.COMPACT -> {
+                val windowWidth = (BubbleChromeGeometry.RECORDING_WINDOW_WIDTH_DP * density).toInt()
+                val windowHeight = (BubbleChromeGeometry.RECORDING_WINDOW_HEIGHT_DP * density).toInt()
+                lp.width = windowWidth
+                lp.height = windowHeight
+                lp.gravity = Gravity.TOP or Gravity.START
+                val bounds = computeCompactDragBounds(lp)
+                if (dragSnapHandler.hasCompactCustomPos) {
+                    val (savedX, savedY) = dragSnapHandler.resolveSavedPositionInBounds(
+                        bounds = bounds,
+                        xRatio = dragSnapHandler.compactXRatio,
+                        yRatio = dragSnapHandler.compactYRatio
+                    )
+                    lp.x = savedX
+                    lp.y = savedY
+                } else {
+                    val defaultX = if (dragSnapHandler.isSnappedToRight) {
+                        (displayMetrics.widthPixels - windowWidth - edgeMarginPx + windowPaddingPx).coerceIn(bounds.minX, bounds.maxX)
+                    } else {
+                        (edgeMarginPx - windowPaddingPx).coerceIn(bounds.minX, bounds.maxX)
+                    }
+                    val defaultY = dragSnapHandler.resolveYForWindow(
+                        windowHeightPx = windowHeight,
+                        isExpanded = true
+                    ).coerceIn(bounds.minY, bounds.maxY)
+                    lp.x = defaultX
+                    lp.y = defaultY
+                }
+            }
+            BubbleChromeStyle.ORIGINAL -> {
+                val estHeightPx = (190 * density).toInt()
+                val (_, screenH) = resolveScreenSizePx()
+                val (topInset, bottomInset) = resolveSafeVerticalInsetsPx()
+                val maxY = (screenH - estHeightPx - bottomInset).coerceAtLeast(topInset)
+                lp.width = WindowManager.LayoutParams.MATCH_PARENT
+                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+                lp.x = 0
+                lp.gravity = Gravity.TOP or Gravity.START
+                lp.y = if (dragSnapHandler.hasOriginalCustomPos) {
+                    val spanY = (maxY - topInset).coerceAtLeast(0)
+                    (topInset + (dragSnapHandler.originalYRatio.coerceIn(0f, 1f) * spanY + 0.5f).toInt())
+                        .coerceIn(topInset, maxY)
+                } else {
+                    dragSnapHandler.resolveYForWindow(
+                        windowHeightPx = estHeightPx,
+                        isExpanded = true
+                    ).coerceIn(topInset, maxY)
+                }
+            }
         }
-        lp.gravity = Gravity.TOP or Gravity.START
+        lp.alpha = 1f
         lp.flags = resolveOverlayFlags(keepScreenOn = true)
-        lp.y = dragSnapHandler.resolveYForWindow(
-            windowHeightPx = estHeightPx,
-            isExpanded = true
-        )
 
         if (!isAttached()) {
             attachWithRetry("expand")
@@ -1028,6 +1610,11 @@ class FloatingOverlayWindowManager(private val context: Context) {
     fun collapsePanel() {
         val wasExpanded = overlayExpanded.value
         overlayExpanded.value = false
+        overlayFinishSignal.value = PixelGlowFinishSignal()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            overlayView?.resetPivot()
+        }
+        isDraggingExpandedOverlay = false
         overlayHalfTucked = false
         wasHalfTuckedAtTouchDown = false
         overlayShrunk.value = false
@@ -1055,6 +1642,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
             lp.y != targetY ||
             lp.flags != targetFlags
 
+        lp.alpha = 1f
         lp.width = windowSize
         lp.height = windowSize
         lp.gravity = Gravity.TOP or Gravity.START
@@ -1088,9 +1676,6 @@ class FloatingOverlayWindowManager(private val context: Context) {
             val imeTop = FloatingBubbleManager.imeTopPx.value
             if (imeTop > 0) {
                 dragSnapHandler.updateImeTopPx(imeTop)
-                if (overlayExpanded.value) {
-                    syncVerticalPositionForKeyboard(imeTop)
-                }
             }
             if (!root.isAttachedToWindow) {
                 attachWithRetry(trigger)
@@ -1099,6 +1684,10 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 prepareCollapsedAwakeLayout()
                 revealBubble(root)
                 resetInactivityTimer(keepShrunk = false)
+            } else if (overlayExpanded.value) {
+                if (root.visibility != View.VISIBLE) {
+                    setViewVisibilityImmediate(root, true, null)
+                }
             } else {
                 revealBubble(root)
             }
@@ -1122,10 +1711,10 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     attachWithRetry("keyboard_show")
                 }
                 if (overlayExpanded.value) {
-                    if (imeTop > 0) {
-                        syncVerticalPositionForKeyboard(imeTop)
+                    // Expanded containers stay exactly where placed when the keyboard appears.
+                    if (root.visibility != View.VISIBLE) {
+                        setViewVisibilityImmediate(root, true, null)
                     }
-                    revealBubble(root)
                 } else if (!overlayRecording.value) {
                     if (root.visibility != View.VISIBLE || isConcealing) {
                         // Pop cleanly into view at the awake non-bezel resting spot (zero Y jump)
@@ -1144,7 +1733,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 }
             } else if (alwaysOn) {
                 if (isSessionActive || overlayRecording.value || overlayExpanded.value) {
-                    setViewVisibilityImmediate(root, true, null)
+                    if (root.visibility != View.VISIBLE) {
+                        setViewVisibilityImmediate(root, true, null)
+                    }
                 } else if (isTelescopeOverlayActive()) {
                     // Keep bubble visible while Telescope drag or action bar is open.
                 } else if (
@@ -1174,6 +1765,10 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     applyShrink()
                 }
             } else if (!isSessionActive) {
+                if (isTelescopeOverlayActive()) {
+                    // Keep Telescope Multi-Select / action bar open when we auto-dismiss the keyboard
+                    return
+                }
                 dismissTelescopeWorkspace()
                 mainHandler.removeCallbacks(shrinkRunnable)
                 dragSnapHandler.cancel()
@@ -1182,7 +1777,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     collapsePanel()
                 }
                 concealBubble(root, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
-            } else {
+            } else if (root.visibility != View.VISIBLE) {
                 setViewVisibilityImmediate(root, true, null)
             }
         }
@@ -1281,7 +1876,13 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 overlayRecording.value ||
                 overlayExpanded.value
             ) {
-                revealBubble(root)
+                if (overlayExpanded.value) {
+                    if (root.visibility != View.VISIBLE) {
+                        setViewVisibilityImmediate(root, true, null)
+                    }
+                } else {
+                    revealBubble(root)
+                }
             } else {
                 concealBubble(root, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
             }
@@ -1289,13 +1890,28 @@ class FloatingOverlayWindowManager(private val context: Context) {
     }
 
     fun updateOverlayVisibility(isSessionActive: Boolean) {
-        val isKeyboardOpen = FloatingBubbleManager.isKeyboardVisible.value
+        // Use actual live IME presence when a session has just ended, because KeyboardSettleStateMachine
+        // holds isKeyboardVisible=true while sessionProtected=true even if the user closed the keyboard.
+        val isKeyboardOpen = FloatingBubbleManager.isKeyboardVisible.value &&
+            FloatingBubbleManager.isImeActuallyVisible.value
         val alwaysOn = FloatingBubbleManager.isAlwaysOnScreen.value
         val repairActive = A11yWatchdog.repairKind.value != A11yRepairKind.NONE
         val root = overlayView ?: return
-        if (!isSessionActive && !isKeyboardOpen && !alwaysOn && !repairActive) {
-            setViewVisibilityImmediate(root, false, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
-            BubbleHealthLog.cancelShowOpportunity(context, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
+        if (!isSessionActive && !isKeyboardOpen && !repairActive) {
+            if (!alwaysOn) {
+                mainHandler.removeCallbacks(shrinkRunnable)
+                setViewVisibilityImmediate(root, false, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
+                BubbleHealthLog.cancelShowOpportunity(context, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
+            } else {
+                if (!root.isAttachedToWindow) {
+                    attachWithRetry("update_visibility")
+                }
+                setViewVisibilityImmediate(root, true, null)
+                if (!overlayExpanded.value && !overlayHalfTucked && !isTelescopeOverlayActive()) {
+                    mainHandler.removeCallbacks(shrinkRunnable)
+                    applyShrink()
+                }
+            }
         } else {
             if (!root.isAttachedToWindow) {
                 attachWithRetry("update_visibility")
@@ -1304,9 +1920,48 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
     }
 
+    fun showTelescopeUndoPill(
+        snapshot: TelescopeReplaceUndoManager.UndoSnapshot,
+        onUndoClicked: (snapshotId: String) -> Unit,
+        onDismissedWithoutUndo: (snapshotId: String) -> Unit
+    ) {
+        mainHandler.post {
+            pendingTelescopeRestore = null
+            lastDismissedHighlightBounds = null
+            telescopeUndoPillOverlay?.dismiss()
+            activeUndoPillKind = snapshot.kind
+            val pill = TelescopeUndoPillOverlay(
+                context = context,
+                onUndoClicked = { id ->
+                    activeUndoPillKind = null
+                    onUndoClicked(id)
+                },
+                onDismissedWithoutUndo = { id ->
+                    activeUndoPillKind = null
+                    onDismissedWithoutUndo(id)
+                }
+            )
+            telescopeUndoPillOverlay = pill
+            pill.show(snapshot)
+        }
+    }
+
+    fun dismissTelescopeUndoPill() {
+        mainHandler.post {
+            pendingTelescopeRestore = null
+            lastDismissedHighlightBounds = null
+            telescopeUndoPillOverlay?.dismiss()
+            telescopeUndoPillOverlay = null
+            activeUndoPillKind = null
+        }
+    }
+
     fun onDestroy() {
         cancelPendingAttachRetry()
         dismissTelescopeWorkspace()
+        telescopeUndoPillOverlay?.dismiss()
+        telescopeUndoPillOverlay = null
+        activeUndoPillKind = null
         telescopeActionOverlay = null
         overlayBubbleVisible.value = false
         overlayScope?.cancel()

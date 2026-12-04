@@ -15,7 +15,8 @@ class DictationPiecePlanner(
     private val preconnectLeadMs: Long = PRECONNECT_LEAD_MS,
     private val deathAgeMs: Long = DEATH_AGE_MS,
     private val speechRmsThreshold: Double = InterimPreviewMonitor.SPEECH_RMS_THRESHOLD,
-    private val speechHoldMs: Long = InterimPreviewMonitor.SPEECH_HOLD_MS
+    private val speechHoldMs: Long = InterimPreviewMonitor.SPEECH_HOLD_MS,
+    private val timerSplitsEnabled: Boolean = true
 ) {
     enum class Reason {
         PAUSE,
@@ -161,7 +162,7 @@ class DictationPiecePlanner(
                 pauseAnnounced = true
             }
         }
-        if (freshConnectionMode && !preconnectArmed && pieceAudioMs >= pauseAfterMs - preconnectLeadMs) {
+        if (timerSplitsEnabled && freshConnectionMode && !preconnectArmed && pieceAudioMs >= pauseAfterMs - preconnectLeadMs) {
             preconnectArmed = true
             wantsPreconnect = true
         }
@@ -171,11 +172,13 @@ class DictationPiecePlanner(
             freshConnectionMode = true
             return split(Reason.RESCUE, replay = true, fresh = true, nowMs)
         }
-        if (pieceAudioMs >= forceAfterMs) {
-            return split(Reason.FORCED, replay = true, fresh = freshConnectionMode, nowMs)
-        }
-        if (pieceAudioMs >= pauseAfterMs && quietRunMs >= pauseMs) {
-            return split(Reason.PAUSE, replay = false, fresh = freshConnectionMode, nowMs)
+        if (timerSplitsEnabled) {
+            if (pieceAudioMs >= forceAfterMs) {
+                return split(Reason.FORCED, replay = true, fresh = freshConnectionMode, nowMs)
+            }
+            if (pieceAudioMs >= pauseAfterMs && quietRunMs >= pauseMs) {
+                return split(Reason.PAUSE, replay = false, fresh = freshConnectionMode, nowMs)
+            }
         }
         return null
     }

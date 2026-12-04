@@ -19,6 +19,15 @@ class BubbleChromePersistenceTest {
         val stored = ctx.getSharedPreferences("voxstream_bubble_prefs", Context.MODE_PRIVATE)
             .getString(FloatingBubbleManager.KEY_BUBBLE_CHROME, null)
         assertEquals("mini", stored)
+
+        FloatingBubbleManager.setBubbleChrome(ctx, BubbleChromeStyle.PIXEL_GLOW)
+        assertEquals(BubbleChromeStyle.PIXEL_GLOW, FloatingBubbleManager.bubbleChrome.value)
+        val storedPixel = ctx.getSharedPreferences("voxstream_bubble_prefs", Context.MODE_PRIVATE)
+            .getString(FloatingBubbleManager.KEY_BUBBLE_CHROME, null)
+        assertEquals("pixel_glow", storedPixel)
+        FloatingBubbleManager.loadBubbleChrome(ctx)
+        assertEquals(BubbleChromeStyle.PIXEL_GLOW, FloatingBubbleManager.bubbleChrome.value)
+
         FloatingBubbleManager.setBubbleChrome(ctx, BubbleChromeStyle.ORIGINAL)
         FloatingBubbleManager.loadBubbleChrome(ctx)
         assertEquals(BubbleChromeStyle.ORIGINAL, FloatingBubbleManager.bubbleChrome.value)

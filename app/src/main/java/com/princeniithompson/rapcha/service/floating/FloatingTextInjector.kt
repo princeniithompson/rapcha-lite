@@ -197,6 +197,32 @@ object FloatingTextInjector {
     }
 
     /**
+     * Magnifier (Telescope)-only atomic field replacement.
+     * Replaces the entire contents of [node] with [replacementText] in a single non-empty
+     * two-step watcher-nudge write — NEVER clears the field to "" first, so note apps such as
+     * Google Keep and Samsung Notes never trigger "Empty note discarded".
+     *
+     * Normal voice dictation never calls this method; it continues using [injectTextSafely].
+     */
+    fun replaceTextSafely(node: AccessibilityNodeInfo, replacementText: String): Boolean {
+        if (replacementText.isBlank()) {
+            Log.w(TAG, "replaceTextSafely: replacementText is blank, aborting to prevent 'Empty note discarded'")
+            return false
+        }
+
+        try {
+            if (!node.isFocused) {
+                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            }
+        } catch (_: Throwable) {}
+
+        val wrote = writeTextWithWatcherNudge(node, replacementText)
+        if (!wrote) return false
+        setCaret(node, replacementText.length)
+        return true
+    }
+
+    /**
      * ACTION_SET_TEXT often does not produce a TextWatcher diff the app treats as a user edit.
      * Keep and Samsung Notes then discard a brand-new note ("Empty note discarded").
      * Writing everything except the last character, then the full string, produces an

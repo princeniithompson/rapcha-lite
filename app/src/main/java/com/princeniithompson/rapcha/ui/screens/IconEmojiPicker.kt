@@ -32,11 +32,15 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subject
 import androidx.compose.material.icons.rounded.WorkOutline
@@ -116,7 +120,11 @@ object CuratedIconCatalog {
         CuratedIconOption("rocket", "Launch", Icons.Rounded.RocketLaunch),
         CuratedIconOption("code", "Code", Icons.Rounded.Code),
         CuratedIconOption("summarize", "Summary", Icons.Rounded.Subject),
-        CuratedIconOption("campaign", "Announce", Icons.Rounded.Campaign)
+        CuratedIconOption("campaign", "Announce", Icons.Rounded.Campaign),
+        CuratedIconOption("home", "Home", Icons.Rounded.Home),
+        CuratedIconOption("group", "Bond", Icons.Rounded.Group),
+        CuratedIconOption("coffee", "Casual", Icons.Rounded.LocalCafe),
+        CuratedIconOption("shield", "Respect", Icons.Rounded.Shield)
     )
 
     val ACCENT_DOTS: List<IconAccentDot> = listOf(

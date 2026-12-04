@@ -40,11 +40,15 @@ class BubbleChromeTest {
     }
 
     @Test
-    fun `active container is stored as words or mini`() {
+    fun `active container is stored as words, mini, or pixel_glow`() {
         assertEquals("words", BubbleChromeStyle.ORIGINAL.stored())
         assertEquals("mini", BubbleChromeStyle.COMPACT.stored())
+        assertEquals("pixel_glow", BubbleChromeStyle.PIXEL_GLOW.stored())
         assertEquals(BubbleChromeStyle.COMPACT, BubbleChromeStyle.fromStored("mini"))
         assertEquals(BubbleChromeStyle.COMPACT, BubbleChromeStyle.fromStored("compact"))
+        assertEquals(BubbleChromeStyle.PIXEL_GLOW, BubbleChromeStyle.fromStored("pixel_glow"))
+        assertEquals(BubbleChromeStyle.PIXEL_GLOW, BubbleChromeStyle.fromStored("pixelglow"))
+        assertEquals(BubbleChromeStyle.PIXEL_GLOW, BubbleChromeStyle.fromStored("pixel"))
         assertEquals(BubbleChromeStyle.ORIGINAL, BubbleChromeStyle.fromStored("words"))
         assertEquals(BubbleChromeStyle.ORIGINAL, BubbleChromeStyle.fromStored(null))
         assertEquals(BubbleChromeStyle.ORIGINAL, BubbleChromeStyle.fromStored("garbage"))
@@ -59,21 +63,25 @@ class BubbleChromeTest {
         }
         assertEquals(BubbleChromeStyle.COMPACT,
             HomeCarouselPolicy.styleAfter(BubbleChromeStyle.ORIGINAL, HomeCarouselPolicy.PAGE_MINI_BUBBLE, true))
+        assertEquals(BubbleChromeStyle.PIXEL_GLOW,
+            HomeCarouselPolicy.styleAfter(BubbleChromeStyle.COMPACT, HomeCarouselPolicy.PAGE_PIXEL_GLOW_BUBBLE, true))
         assertEquals(BubbleChromeStyle.ORIGINAL,
-            HomeCarouselPolicy.styleAfter(BubbleChromeStyle.COMPACT, HomeCarouselPolicy.PAGE_WORDS_BUBBLE, true))
+            HomeCarouselPolicy.styleAfter(BubbleChromeStyle.PIXEL_GLOW, HomeCarouselPolicy.PAGE_WORDS_BUBBLE, true))
         // Choosing on a stats page keeps the current bubble.
         assertEquals(BubbleChromeStyle.COMPACT,
             HomeCarouselPolicy.styleAfter(BubbleChromeStyle.COMPACT, HomeCarouselPolicy.PAGE_WPM, true))
     }
 
     @Test
-    fun `carousel has two bubble pages then the stats and wraps around`() {
-        assertEquals(4, HomeCarouselPolicy.PAGE_COUNT)
+    fun `carousel has three bubble pages then the stats and wraps around`() {
+        assertEquals(5, HomeCarouselPolicy.PAGE_COUNT)
         assertEquals(BubbleChromeStyle.ORIGINAL, HomeCarouselPolicy.styleForPage(0))
         assertEquals(BubbleChromeStyle.COMPACT, HomeCarouselPolicy.styleForPage(1))
-        assertEquals(null, HomeCarouselPolicy.styleForPage(2))
-        assertEquals(0, HomeCarouselPolicy.nextPage(3))
+        assertEquals(BubbleChromeStyle.PIXEL_GLOW, HomeCarouselPolicy.styleForPage(2))
+        assertEquals(null, HomeCarouselPolicy.styleForPage(3))
+        assertEquals(0, HomeCarouselPolicy.nextPage(4))
         assertEquals(1, HomeCarouselPolicy.pageFor(BubbleChromeStyle.COMPACT))
+        assertEquals(2, HomeCarouselPolicy.pageFor(BubbleChromeStyle.PIXEL_GLOW))
         assertTrue(HomeCarouselPolicy.shouldAutoAdvance(idle = true, userInteracting = false))
         assertFalse(HomeCarouselPolicy.shouldAutoAdvance(idle = true, userInteracting = true))
     }

@@ -98,6 +98,77 @@ object RapchaIcons {
             return built
         }
 
+    private var _multiSelect: ImageVector? = null
+
+    /**
+     * Multi-select icon: four rounded corner brackets framing two stacked message bars.
+     * Instantly recognizable as multi-message selection (never confused with a camera)
+     * and stays crisp at 16dp–24dp.
+     */
+    val MultiSelect: ImageVector
+        get() {
+            val cached = _multiSelect
+            if (cached != null) return cached
+
+            val built = ImageVector.Builder(
+                name = "RapchaIcons.MultiSelect",
+                defaultWidth = 24.dp,
+                defaultHeight = 24.dp,
+                viewportWidth = 24f,
+                viewportHeight = 24f
+            ).apply {
+                val ink = SolidColor(Color.Black)
+
+                // Four rounded corner brackets (top-left, top-right, bottom-left, bottom-right)
+                path(
+                    stroke = ink,
+                    strokeLineWidth = 2.1f,
+                    strokeLineCap = StrokeCap.Round,
+                    strokeLineJoin = StrokeJoin.Round
+                ) {
+                    // Top-left bracket
+                    moveTo(3.5f, 8.2f)
+                    lineTo(3.5f, 5.5f)
+                    quadTo(3.5f, 3.5f, 5.5f, 3.5f)
+                    lineTo(8.2f, 3.5f)
+
+                    // Top-right bracket
+                    moveTo(15.8f, 3.5f)
+                    lineTo(18.5f, 3.5f)
+                    quadTo(20.5f, 3.5f, 20.5f, 5.5f)
+                    lineTo(20.5f, 8.2f)
+
+                    // Bottom-left bracket
+                    moveTo(3.5f, 15.8f)
+                    lineTo(3.5f, 18.5f)
+                    quadTo(3.5f, 20.5f, 5.5f, 20.5f)
+                    lineTo(8.2f, 20.5f)
+
+                    // Bottom-right bracket
+                    moveTo(15.8f, 20.5f)
+                    lineTo(18.5f, 20.5f)
+                    quadTo(20.5f, 20.5f, 20.5f, 18.5f)
+                    lineTo(20.5f, 15.8f)
+                }
+
+                // Two stacked horizontal message bars inside the frame
+                path(
+                    stroke = ink,
+                    strokeLineWidth = 2.2f,
+                    strokeLineCap = StrokeCap.Round,
+                    strokeLineJoin = StrokeJoin.Round
+                ) {
+                    moveTo(7.5f, 9.5f)
+                    lineTo(16.5f, 9.5f)
+                    moveTo(7.5f, 14.5f)
+                    lineTo(13.8f, 14.5f)
+                }
+            }.build()
+
+            _multiSelect = built
+            return built
+        }
+
     private fun PathBuilder.addFourPointSparkle(
         cx: Float,
         cy: Float,

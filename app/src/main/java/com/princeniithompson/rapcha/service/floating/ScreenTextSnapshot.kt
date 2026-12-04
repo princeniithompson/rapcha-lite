@@ -167,8 +167,8 @@ internal class TelescopeFocusTracker {
  * - Pre-sorted ascending by area (width * height) so [findNodeAt] runs in < 0.1ms with zero allocations.
  */
 object ScreenTextSnapshot {
-    const val MAX_VISIBLE_TEXT_NODES = 150
-    private const val MAX_VISITED_NODES = 900
+    const val MAX_VISIBLE_TEXT_NODES = 220
+    private const val MAX_VISITED_NODES = 2400
     private const val MIN_BOX_SIDE_PX = 16
 
     private val TIMESTAMP_ONLY_REGEX = Regex(

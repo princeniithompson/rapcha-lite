@@ -26,12 +26,43 @@ object GeminiBatchTranscribeClient {
     private const val TAG = "GeminiBatchTranscribe"
     const val MODEL = "gemini-3.5-transcribe"
     private const val MAX_ATTEMPTS = 2
-    private const val RETRY_DELAY_MS = 1_000L
-    private const val CONNECT_TIMEOUT_SEC = 20L
-    private const val WRITE_TIMEOUT_SEC = 45L
-    private const val READ_TIMEOUT_SEC = 45L
-    private const val CALL_TIMEOUT_SEC = 60L
+    private const val RETRY_DELAY_MS = 500L
+    private const val LARGE_AUDIO_PAYLOAD_BYTES = 512_000
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+    internal data class AttemptTimeouts(
+        val connectSec: Long,
+        val writeSec: Long,
+        val readSec: Long,
+        val callSec: Long,
+        val forceFreshConnection: Boolean
+    )
+
+    /**
+     * Attempt 1 fails fast if a cellular route or pooled socket silently stalls, instead of
+     * burning 60s before retrying. Attempt 2 forces a fresh TCP/TLS connection with a patient
+     * budget so large payloads on slow networks still complete reliably.
+     */
+    internal fun resolveAttemptTimeouts(attempt: Int, audioBytesSize: Int): AttemptTimeouts {
+        val largePayload = audioBytesSize > LARGE_AUDIO_PAYLOAD_BYTES
+        return if (attempt <= 1) {
+            AttemptTimeouts(
+                connectSec = 10L,
+                writeSec = if (largePayload) 25L else 15L,
+                readSec = if (largePayload) 28L else 18L,
+                callSec = if (largePayload) 35L else 22L,
+                forceFreshConnection = false
+            )
+        } else {
+            AttemptTimeouts(
+                connectSec = 15L,
+                writeSec = 35L,
+                readSec = 35L,
+                callSec = 45L,
+                forceFreshConnection = true
+            )
+        }
+    }
 
     /** Test seam for unit tests without live network calls. */
     internal var httpExecutor: ((url: String, apiKey: String, bodyJson: String) -> Pair<Int, String>)? = null
@@ -166,8 +197,9 @@ object GeminiBatchTranscribeClient {
             var attemptsRun = 0
             for (attempt in 1..MAX_ATTEMPTS) {
                 attemptsRun = attempt
+                val timeouts = resolveAttemptTimeouts(attempt, audioBytes.size)
                 try {
-                    val (code, body) = executeHttp(url, key, bodyJson)
+                    val (code, body) = executeHttp(url, key, bodyJson, timeouts)
                     lastCode = code
                     com.princeniithompson.rapcha.data.ApiUsageRepository.recordOfflinePushCall(code)
                     if (code in 200..299) {
@@ -181,7 +213,7 @@ object GeminiBatchTranscribeClient {
                     }
                 } catch (t: Throwable) {
                     lastCode = 0
-                    Log.w(TAG, "Batch fallback attempt $attempt failed: ${t.javaClass.simpleName}: ${t.message}")
+                    Log.w(TAG, "Batch fallback attempt $attempt failed (callTimeout=${timeouts.callSec}s): ${t.javaClass.simpleName}: ${t.message}")
                 }
                 if (attempt < MAX_ATTEMPTS) {
                     delay(RETRY_DELAY_MS)
@@ -191,19 +223,28 @@ object GeminiBatchTranscribeClient {
         }
     }
 
-    private fun executeHttp(url: String, apiKey: String, bodyJson: String): Pair<Int, String> {
+    private fun executeHttp(
+        url: String,
+        apiKey: String,
+        bodyJson: String,
+        timeouts: AttemptTimeouts
+    ): Pair<Int, String> {
         httpExecutor?.let { return it(url, apiKey, bodyJson) }
         val client = ApiConfig.createOkHttpClient()
             .newBuilder()
-            .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-            .writeTimeout(WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
-            .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
-            .callTimeout(CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .connectTimeout(timeouts.connectSec, TimeUnit.SECONDS)
+            .writeTimeout(timeouts.writeSec, TimeUnit.SECONDS)
+            .readTimeout(timeouts.readSec, TimeUnit.SECONDS)
+            .callTimeout(timeouts.callSec, TimeUnit.SECONDS)
             .build()
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(url)
             .header("x-goog-api-key", apiKey)
             .header("Content-Type", "application/json")
+        if (timeouts.forceFreshConnection) {
+            reqBuilder.header("Connection", "close")
+        }
+        val req = reqBuilder
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
         client.newCall(req).execute().use { resp ->

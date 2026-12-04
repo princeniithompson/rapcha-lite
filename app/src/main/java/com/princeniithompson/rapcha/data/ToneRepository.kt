@@ -93,7 +93,7 @@ object ToneRepository {
             name = "Reply",
             query = "REPLY",
             isBuiltIn = true,
-            isConfigurable = false
+            isConfigurable = true
         ),
         ModuleItem(
             id = MODULE_TONE,

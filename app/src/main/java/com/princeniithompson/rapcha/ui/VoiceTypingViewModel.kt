@@ -29,6 +29,7 @@ class VoiceTypingViewModel(application: Application) : AndroidViewModel(applicat
 
     val isBubbleEnabled: StateFlow<Boolean> = com.princeniithompson.rapcha.service.FloatingBubbleManager.isBubbleEnabled
     val isAlwaysOnScreen: StateFlow<Boolean> = com.princeniithompson.rapcha.service.FloatingBubbleManager.isAlwaysOnScreen
+    val pixelGlowStartAboveKeyboard: StateFlow<Boolean> = com.princeniithompson.rapcha.service.FloatingBubbleManager.pixelGlowStartAboveKeyboard
     val isAccessibilityConnected: StateFlow<Boolean> = com.princeniithompson.rapcha.service.FloatingBubbleManager.isAccessibilityConnected
     val hasOverlayPermission: StateFlow<Boolean> = com.princeniithompson.rapcha.service.FloatingBubbleManager.hasOverlayPermission
 
@@ -102,6 +103,10 @@ class VoiceTypingViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setAlwaysOnScreen(enabled: Boolean) {
         com.princeniithompson.rapcha.service.FloatingBubbleManager.setAlwaysOnScreen(getApplication(), enabled)
+    }
+
+    fun setPixelGlowStartAboveKeyboard(enabled: Boolean) {
+        com.princeniithompson.rapcha.service.FloatingBubbleManager.setPixelGlowStartAboveKeyboard(getApplication(), enabled)
     }
 
     val effectiveApiKey: String

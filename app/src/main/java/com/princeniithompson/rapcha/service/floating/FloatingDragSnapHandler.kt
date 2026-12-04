@@ -34,6 +34,264 @@ object OverlayVerticalPositionMath {
 }
 
 /**
+ * Pure positioning math for Pixel Glow's constant-width docked vs. compact-IME-aware vs.
+ * free-floating states:
+ * - Always maintains the exact same constant window width (`min(screenWidth - 2*margin, maxWidth)`)
+ *   whether docked above a full keyboard or floating anywhere on screen.
+ * - Full keyboard visible (`imeHeight >= fullKeyboardMinHeightPx`): locked directly above
+ *   `imeTopPx` with dragging disabled; never overwrites saved floating ratios.
+ * - Compact/floating IME bar visible (`compactImeMinHeightPx <= imeHeight < fullKeyboardMinHeightPx`):
+ *   stays draggable at preferred floating position if clear of the IME bar, or shifts cleanly
+ *   below (when IME is near the top) / above (when IME is lower) so neither bar ever overlaps.
+ * - No IME visible: top-of-screen default on first try (`!hasCustomFloatPos`), or exact remembered
+ *   floating position (`hasCustomFloatPos`) independent of the collapsed Lifesaver ring.
+ */
+object PixelGlowPositionMath {
+    enum class AnchorMode {
+        DOCKED_FULL_IME,
+        FLOATING_CLEAR_OF_COMPACT_IME,
+        FLOATING_FREE
+    }
+
+    data class FloatBounds(
+        val minX: Int,
+        val maxX: Int,
+        val minY: Int,
+        val maxY: Int
+    )
+
+    data class WindowPlacement(
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int,
+        val isDraggable: Boolean = true,
+        val mode: AnchorMode = AnchorMode.FLOATING_FREE
+    )
+
+    fun computeConstantPillWidthPx(
+        screenWidthPx: Int,
+        horizontalMarginPx: Int,
+        maxPillWidthPx: Int
+    ): Int {
+        val safeMargin = horizontalMarginPx.coerceAtLeast(0)
+        val available = (screenWidthPx - 2 * safeMargin).coerceAtLeast(1)
+        return minOf(available, maxPillWidthPx.coerceAtLeast(1))
+    }
+
+    fun computeFloatBounds(
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        floatWidthPx: Int,
+        windowHeightPx: Int,
+        horizontalMarginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int
+    ): FloatBounds {
+        val safeMargin = horizontalMarginPx.coerceAtLeast(0)
+        val rawMaxX = (screenWidthPx - floatWidthPx - safeMargin).coerceAtLeast(0)
+        val minX = minOf(safeMargin, rawMaxX)
+        val maxX = maxOf(minX, rawMaxX)
+
+        val minY = topInsetPx.coerceAtLeast(0)
+        val maxY = (screenHeightPx - windowHeightPx - bottomInsetPx.coerceAtLeast(0))
+            .coerceAtLeast(minY)
+        return FloatBounds(minX = minX, maxX = maxX, minY = minY, maxY = maxY)
+    }
+
+    fun resolvePlacementForIme(
+        imeVisible: Boolean,
+        imeTopPx: Int,
+        imeBottomPx: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        pillWidthPx: Int,
+        windowHeightPx: Int,
+        gapAboveFullImePx: Int,
+        compactImeGapPx: Int,
+        fullKeyboardMinHeightPx: Int,
+        compactImeMinHeightPx: Int,
+        horizontalMarginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+        hasCustomFloatPos: Boolean,
+        savedFloatXRatio: Float,
+        savedFloatYRatio: Float
+    ): WindowPlacement {
+        val bounds = computeFloatBounds(
+            screenWidthPx = screenWidthPx,
+            screenHeightPx = screenHeightPx,
+            floatWidthPx = pillWidthPx,
+            windowHeightPx = windowHeightPx,
+            horizontalMarginPx = horizontalMarginPx,
+            topInsetPx = topInsetPx,
+            bottomInsetPx = bottomInsetPx
+        )
+        val centerX = ((screenWidthPx - pillWidthPx) / 2).coerceIn(bounds.minX, bounds.maxX)
+        val imeHeightPx = if (imeVisible && imeBottomPx > imeTopPx) imeBottomPx - imeTopPx else 0
+
+        // 1. Full docked keyboard: strictly locked above keyboard (or below if floating near top),
+        //    always keeping the exact same constant pill width and never overlapping the IME.
+        if (imeVisible && imeHeightPx >= fullKeyboardMinHeightPx && imeTopPx > 0) {
+            val gap = gapAboveFullImePx.coerceAtLeast(0)
+            val rawAboveY = imeTopPx - windowHeightPx - gap
+            val rawBelowY = imeBottomPx + gap
+            val dockedY = if (rawAboveY >= bounds.minY) {
+                rawAboveY.coerceIn(bounds.minY, bounds.maxY)
+            } else if (imeBottomPx > imeTopPx && rawBelowY <= bounds.maxY) {
+                rawBelowY
+            } else {
+                rawAboveY.coerceIn(bounds.minY, bounds.maxY)
+            }
+            return WindowPlacement(
+                x = centerX,
+                y = dockedY,
+                width = pillWidthPx,
+                height = windowHeightPx,
+                isDraggable = false,
+                mode = AnchorMode.DOCKED_FULL_IME
+            )
+        }
+
+        // Preferred free-floating coordinates (top-of-screen on first try, saved spot otherwise)
+        val spanX = (bounds.maxX - bounds.minX).coerceAtLeast(0)
+        val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(0)
+        val prefX = if (!hasCustomFloatPos) {
+            centerX
+        } else {
+            (bounds.minX + (savedFloatXRatio.coerceIn(0f, 1f) * spanX + 0.5f).toInt())
+                .coerceIn(bounds.minX, bounds.maxX)
+        }
+        val prefY = if (!hasCustomFloatPos) {
+            bounds.minY
+        } else {
+            (bounds.minY + (savedFloatYRatio.coerceIn(0f, 1f) * spanY + 0.5f).toInt())
+                .coerceIn(bounds.minY, bounds.maxY)
+        }
+
+        // 2. Compact/floating IME bar (e.g. Gboard collapsed floating toolbar): never overlap it
+        if (imeVisible && imeHeightPx >= compactImeMinHeightPx && imeBottomPx > imeTopPx) {
+            val gap = compactImeGapPx.coerceAtLeast(0)
+            val overlapsIme = prefY < (imeBottomPx + gap) && (prefY + windowHeightPx) > (imeTopPx - gap)
+            val resolvedY = if (!overlapsIme) {
+                prefY
+            } else {
+                val aboveY = imeTopPx - windowHeightPx - gap
+                val belowY = imeBottomPx + gap
+                val canFitAbove = aboveY >= bounds.minY
+                val canFitBelow = belowY <= bounds.maxY
+                val imeCenterY = (imeTopPx + imeBottomPx) / 2
+                val imeInUpperHalf = imeCenterY < (screenHeightPx / 2)
+                when {
+                    imeInUpperHalf && canFitBelow -> belowY
+                    !canFitAbove && canFitBelow -> belowY
+                    canFitAbove -> aboveY
+                    canFitBelow -> belowY
+                    else -> if (imeInUpperHalf) bounds.maxY else bounds.minY
+                }
+            }
+            return WindowPlacement(
+                x = prefX,
+                y = resolvedY.coerceIn(bounds.minY, bounds.maxY),
+                width = pillWidthPx,
+                height = windowHeightPx,
+                isDraggable = true,
+                mode = AnchorMode.FLOATING_CLEAR_OF_COMPACT_IME
+            )
+        }
+
+        // 3. No IME window visible: free-floating at top-of-screen default or remembered spot
+        return WindowPlacement(
+            x = prefX,
+            y = prefY,
+            width = pillWidthPx,
+            height = windowHeightPx,
+            isDraggable = true,
+            mode = AnchorMode.FLOATING_FREE
+        )
+    }
+
+    fun resolvePlacement(
+        isKeyboardVisible: Boolean,
+        imeTopPx: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        floatWidthPx: Int,
+        windowHeightPx: Int,
+        gapAboveImePx: Int,
+        horizontalMarginPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+        hasCustomFloatPos: Boolean,
+        savedFloatXRatio: Float,
+        savedFloatYRatio: Float
+    ): WindowPlacement {
+        val bounds = computeFloatBounds(
+            screenWidthPx = screenWidthPx,
+            screenHeightPx = screenHeightPx,
+            floatWidthPx = floatWidthPx,
+            windowHeightPx = windowHeightPx,
+            horizontalMarginPx = horizontalMarginPx,
+            topInsetPx = topInsetPx,
+            bottomInsetPx = bottomInsetPx
+        )
+
+        if (isKeyboardVisible) {
+            val dockedY = if (imeTopPx > 0) {
+                (imeTopPx - windowHeightPx - gapAboveImePx.coerceAtLeast(0))
+                    .coerceIn(bounds.minY, bounds.maxY)
+            } else {
+                ((screenHeightPx * 0.56f).toInt()).coerceIn(bounds.minY, bounds.maxY)
+            }
+            return WindowPlacement(
+                x = 0,
+                y = dockedY,
+                width = WindowManager.LayoutParams.MATCH_PARENT,
+                height = windowHeightPx,
+                isDraggable = false,
+                mode = AnchorMode.DOCKED_FULL_IME
+            )
+        }
+
+        val defaultCenterX = ((screenWidthPx - floatWidthPx) / 2).coerceIn(bounds.minX, bounds.maxX)
+        if (!hasCustomFloatPos) {
+            return WindowPlacement(
+                x = defaultCenterX,
+                y = bounds.minY,
+                width = floatWidthPx,
+                height = windowHeightPx,
+                isDraggable = true,
+                mode = AnchorMode.FLOATING_FREE
+            )
+        }
+
+        val spanX = (bounds.maxX - bounds.minX).coerceAtLeast(0)
+        val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(0)
+        val restoredX = (bounds.minX + (savedFloatXRatio.coerceIn(0f, 1f) * spanX + 0.5f).toInt())
+            .coerceIn(bounds.minX, bounds.maxX)
+        val restoredY = (bounds.minY + (savedFloatYRatio.coerceIn(0f, 1f) * spanY + 0.5f).toInt())
+            .coerceIn(bounds.minY, bounds.maxY)
+
+        return WindowPlacement(
+            x = restoredX,
+            y = restoredY,
+            width = floatWidthPx,
+            height = windowHeightPx,
+            isDraggable = true,
+            mode = AnchorMode.FLOATING_FREE
+        )
+    }
+
+    fun toRatios(x: Int, y: Int, bounds: FloatBounds): Pair<Float, Float> {
+        val spanX = bounds.maxX - bounds.minX
+        val spanY = bounds.maxY - bounds.minY
+        val rx = if (spanX > 0) ((x - bounds.minX).toFloat() / spanX).coerceIn(0f, 1f) else 0.5f
+        val ry = if (spanY > 0) ((y - bounds.minY).toFloat() / spanY).coerceIn(0f, 1f) else 0f
+        return rx to ry
+    }
+}
+
+/**
  * Handles touch dragging, keyboard-relative vertical docking, and crisp snap-to-edge
  * animations for the floating overlay bubble.
  */
@@ -46,6 +304,17 @@ class FloatingDragSnapHandler(private val context: Context) {
         private const val SPRING_SNAP_MS = 240L
         private const val WAKE_TUCK_ANIM_MS = 240L
         private const val SLEEP_TUCK_ANIM_MS = 220L
+
+        const val PREF_PIXEL_GLOW_HAS_CUSTOM_FLOAT = "pixel_glow_has_custom_float_pos"
+        const val PREF_PIXEL_GLOW_FLOAT_X_RATIO = "pixel_glow_float_x_ratio"
+        const val PREF_PIXEL_GLOW_FLOAT_Y_RATIO = "pixel_glow_float_y_ratio"
+
+        const val PREF_COMPACT_HAS_CUSTOM_POS = "compact_has_custom_pos"
+        const val PREF_COMPACT_X_RATIO = "compact_pos_x_ratio"
+        const val PREF_COMPACT_Y_RATIO = "compact_pos_y_ratio"
+
+        const val PREF_ORIGINAL_HAS_CUSTOM_POS = "original_has_custom_pos"
+        const val PREF_ORIGINAL_Y_RATIO = "original_pos_y_ratio"
     }
 
     enum class SettlePosition { TOP, BOTTOM }
@@ -63,6 +332,30 @@ class FloatingDragSnapHandler(private val context: Context) {
         private set
 
     var currentSettlePosition = SettlePosition.BOTTOM
+        private set
+
+    var hasPixelGlowCustomFloatPos = false
+        private set
+
+    var pixelGlowFloatXRatio = 0.5f
+        private set
+
+    var pixelGlowFloatYRatio = 0f
+        private set
+
+    var hasCompactCustomPos = false
+        private set
+
+    var compactXRatio = 1f
+        private set
+
+    var compactYRatio = 0.52f
+        private set
+
+    var hasOriginalCustomPos = false
+        private set
+
+    var originalYRatio = 0.52f
         private set
 
     private var snapAnimator: ValueAnimator? = null
@@ -88,6 +381,88 @@ class FloatingDragSnapHandler(private val context: Context) {
         val defaultImeOffset = (DEFAULT_IME_OFFSET_DP * density).toInt()
         val minImeGap = (MIN_GAP_ABOVE_IME_DP * density).toInt()
         savedOffsetAboveImePx = prefs.getInt("bubble_ime_offset_px", defaultImeOffset).coerceAtLeast(minImeGap)
+
+        hasPixelGlowCustomFloatPos = prefs.getBoolean(PREF_PIXEL_GLOW_HAS_CUSTOM_FLOAT, false)
+        pixelGlowFloatXRatio = prefs.getFloat(PREF_PIXEL_GLOW_FLOAT_X_RATIO, 0.5f).coerceIn(0f, 1f)
+        pixelGlowFloatYRatio = prefs.getFloat(PREF_PIXEL_GLOW_FLOAT_Y_RATIO, 0f).coerceIn(0f, 1f)
+
+        hasCompactCustomPos = prefs.getBoolean(PREF_COMPACT_HAS_CUSTOM_POS, false)
+        compactXRatio = prefs.getFloat(PREF_COMPACT_X_RATIO, 1f).coerceIn(0f, 1f)
+        compactYRatio = prefs.getFloat(PREF_COMPACT_Y_RATIO, 0.52f).coerceIn(0f, 1f)
+
+        hasOriginalCustomPos = prefs.getBoolean(PREF_ORIGINAL_HAS_CUSTOM_POS, false)
+        originalYRatio = prefs.getFloat(PREF_ORIGINAL_Y_RATIO, 0.52f).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Persists Pixel Glow's full-screen position independently of the collapsed Lifesaver ring's
+     * `bubble_pos_y` so moving Pixel Glow never alters where the collapsed ring rests, and Pixel
+     * Glow always recalls this exact spot across sessions and restarts regardless of keyboard state.
+     */
+    fun savePixelGlowFloatPosition(
+        x: Int,
+        y: Int,
+        bounds: PixelGlowPositionMath.FloatBounds
+    ) {
+        val (rx, ry) = PixelGlowPositionMath.toRatios(x, y, bounds)
+        hasPixelGlowCustomFloatPos = true
+        pixelGlowFloatXRatio = rx
+        pixelGlowFloatYRatio = ry
+        context.getSharedPreferences("voxstream_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_PIXEL_GLOW_HAS_CUSTOM_FLOAT, true)
+            .putFloat(PREF_PIXEL_GLOW_FLOAT_X_RATIO, rx)
+            .putFloat(PREF_PIXEL_GLOW_FLOAT_Y_RATIO, ry)
+            .apply()
+    }
+
+    /**
+     * Persists Compact (Mini) pill's exact full-screen (x, y) independently of the collapsed ring.
+     */
+    fun saveCompactPosition(
+        x: Int,
+        y: Int,
+        bounds: PixelGlowPositionMath.FloatBounds
+    ) {
+        val (rx, ry) = PixelGlowPositionMath.toRatios(x, y, bounds)
+        hasCompactCustomPos = true
+        compactXRatio = rx
+        compactYRatio = ry
+        context.getSharedPreferences("voxstream_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_COMPACT_HAS_CUSTOM_POS, true)
+            .putFloat(PREF_COMPACT_X_RATIO, rx)
+            .putFloat(PREF_COMPACT_Y_RATIO, ry)
+            .apply()
+    }
+
+    /**
+     * Persists Original (Words) container's exact full-screen vertical position independently.
+     */
+    fun saveOriginalPositionY(y: Int, minY: Int, maxY: Int) {
+        val spanY = (maxY - minY).coerceAtLeast(0)
+        val ry = if (spanY > 0) ((y - minY).toFloat() / spanY).coerceIn(0f, 1f) else 0f
+        hasOriginalCustomPos = true
+        originalYRatio = ry
+        context.getSharedPreferences("voxstream_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_ORIGINAL_HAS_CUSTOM_POS, true)
+            .putFloat(PREF_ORIGINAL_Y_RATIO, ry)
+            .apply()
+    }
+
+    fun resolveSavedPositionInBounds(
+        bounds: PixelGlowPositionMath.FloatBounds,
+        xRatio: Float,
+        yRatio: Float
+    ): Pair<Int, Int> {
+        val spanX = (bounds.maxX - bounds.minX).coerceAtLeast(0)
+        val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(0)
+        val rx = (bounds.minX + (xRatio.coerceIn(0f, 1f) * spanX + 0.5f).toInt())
+            .coerceIn(bounds.minX, bounds.maxX)
+        val ry = (bounds.minY + (yRatio.coerceIn(0f, 1f) * spanY + 0.5f).toInt())
+            .coerceIn(bounds.minY, bounds.maxY)
+        return rx to ry
     }
 
     fun savePreferences(snappedRight: Boolean, y: Int, offsetAboveImePx: Int? = null) {
@@ -123,6 +498,7 @@ class FloatingDragSnapHandler(private val context: Context) {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun resolveYForWindow(
         windowHeightPx: Int,
         isExpanded: Boolean,
@@ -132,27 +508,14 @@ class FloatingDragSnapHandler(private val context: Context) {
         val screenHeight = displayMetrics.heightPixels
         val density = displayMetrics.density
         val topY = (36 * density).toInt()
-        if (!isExpanded) {
-            // Collapsed lifesaver ring crosses and rests anywhere vertically (including over
-            // the keyboard area) so opening/closing the keyboard never causes vertical jumps.
-            val maxCollapsedY = (screenHeight - windowHeightPx - (16 * density).toInt())
-                .coerceAtLeast(topY + (60 * density).toInt())
-            return savedY.coerceIn(topY, maxCollapsedY)
-        }
-        val fallbackMaxY = (screenHeight - (260 * density).toInt())
-            .coerceAtLeast(topY + (60 * density).toInt())
-        val minGapPx = (MIN_GAP_ABOVE_IME_DP * density).toInt()
-        return OverlayVerticalPositionMath.resolveY(
-            savedY = savedY,
-            imeTopPx = imeTopPx,
-            savedOffsetAboveImePx = savedOffsetAboveImePx,
-            windowHeightPx = windowHeightPx,
-            topY = topY,
-            fallbackMaxY = fallbackMaxY,
-            minGapAboveImePx = minGapPx
-        )
+        // Both collapsed and expanded overlays cross and rest anywhere vertically (including
+        // over the keyboard area) so opening or closing the keyboard never causes vertical shifts.
+        val maxY = (screenHeight - windowHeightPx - (16 * density).toInt())
+            .coerceAtLeast(topY)
+        return savedY.coerceIn(topY, maxY)
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun handleOverlayDrag(
         dx: Float,
         dy: Float,
@@ -160,7 +523,7 @@ class FloatingDragSnapHandler(private val context: Context) {
         lp: WindowManager.LayoutParams,
         windowManager: WindowManager?,
         overlayView: View?,
-        freeVerticalDrag: Boolean = false
+        freeVerticalDrag: Boolean = true
     ) {
         val displayMetrics = context.resources.displayMetrics
         val screenHeight = displayMetrics.heightPixels
@@ -168,23 +531,13 @@ class FloatingDragSnapHandler(private val context: Context) {
         val density = displayMetrics.density
 
         val topY = (32 * density).toInt()
-        val estWindowHeightPx = if (lp.height > 0) {
-            lp.height
-        } else {
-            (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
+        val estWindowHeightPx = when {
+            lp.height > 0 -> lp.height
+            (overlayView?.height ?: 0) > 0 -> overlayView!!.height
+            else -> (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
         }
-        val allowAcrossKeyboard = !isExpanded || freeVerticalDrag
-        val fallbackMaxY = if (isExpanded) {
-            (screenHeight - (260 * density).toInt()).coerceAtLeast(topY + (60 * density).toInt())
-        } else {
-            (screenHeight - estWindowHeightPx - (16 * density).toInt()).coerceAtLeast(topY + (60 * density).toInt())
-        }
-        val minGapPx = (MIN_GAP_ABOVE_IME_DP * density).toInt()
-        val maxY = if (!allowAcrossKeyboard && currentImeTopPx > 0) {
-            minOf(fallbackMaxY, (currentImeTopPx - minGapPx - estWindowHeightPx).coerceAtLeast(topY))
-        } else {
-            fallbackMaxY
-        }
+        val maxY = (screenHeight - estWindowHeightPx - (16 * density).toInt())
+            .coerceAtLeast(topY)
 
         snapAnimator?.cancel()
         val oldX = lp.x
@@ -219,22 +572,17 @@ class FloatingDragSnapHandler(private val context: Context) {
         val screenWidth = displayMetrics.widthPixels
         val screenHeight = displayMetrics.heightPixels
         val density = displayMetrics.density
-        val minGapPx = (MIN_GAP_ABOVE_IME_DP * density).toInt()
-        val estWindowHeightPx = if (lp.height > 0) {
-            lp.height
-        } else {
-            (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
+        val topY = (36 * density).toInt()
+        val estWindowHeightPx = when {
+            lp.height > 0 -> lp.height
+            (overlayView?.height ?: 0) > 0 -> overlayView!!.height
+            else -> (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
         }
-
-        val computedOffsetAboveIme = if (isExpanded && currentImeTopPx > 0) {
-            (currentImeTopPx - estWindowHeightPx - lp.y).coerceAtLeast(minGapPx)
-        } else {
-            null
-        }
+        val maxY = (screenHeight - estWindowHeightPx - (16 * density).toInt())
+            .coerceAtLeast(topY)
 
         if (!isExpanded) {
             val windowSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
-            val topY = (36 * density).toInt()
             val maxCollapsedY = (screenHeight - windowSize - (16 * density).toInt())
                 .coerceAtLeast(topY + (60 * density).toInt())
             val snapRight = if (releaseRawX != null) {
@@ -264,29 +612,21 @@ class FloatingDragSnapHandler(private val context: Context) {
             )
             return
         } else if (lp.width != WindowManager.LayoutParams.MATCH_PARENT) {
-            savedY = lp.y
+            // Compact (Mini): stay at the exact (x, y) where dropped across the entire screen
+            // (including right over the keyboard) without snapping back to an edge.
             val windowWidth = lp.width.coerceAtLeast(1)
-            val windowPaddingPx = (BubbleChromeGeometry.WINDOW_PADDING_DP * density).toInt()
-            val snapRight = (lp.x + windowWidth / 2) >= screenWidth / 2
-            val edgeMarginPx = (BubbleChromeGeometry.EDGE_MARGIN_DP * density).toInt()
-            val targetX = if (snapRight) {
-                (screenWidth - windowWidth - edgeMarginPx + windowPaddingPx).coerceAtLeast(0)
-            } else {
-                (edgeMarginPx - windowPaddingPx).coerceAtLeast(0)
-            }
-            savePreferences(snapRight, lp.y, computedOffsetAboveIme)
-            if (lp.x != targetX) {
-                lp.x = targetX
-                try {
-                    windowManager?.updateViewLayout(overlayView, lp)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed updating compact layout after drag end", e)
-                }
-            }
+            val bounds = PixelGlowPositionMath.FloatBounds(
+                minX = 0,
+                maxX = (screenWidth - windowWidth).coerceAtLeast(0),
+                minY = topY,
+                maxY = maxY
+            )
+            saveCompactPosition(lp.x, lp.y, bounds)
         } else {
+            // Original (Words): full-width, stays at the exact Y where dropped (including over keyboard).
             val prevX = lp.x
             lp.x = 0
-            savePreferences(isSnappedToRight, lp.y, computedOffsetAboveIme)
+            saveOriginalPositionY(lp.y, minY = topY, maxY = maxY)
             if (prevX != 0) {
                 try {
                     windowManager?.updateViewLayout(overlayView, lp)

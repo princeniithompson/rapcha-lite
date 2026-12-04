@@ -66,6 +66,23 @@ object TranscriptSeam {
             return incoming
         }
 
+        // 2b. Cumulative SMART replacement guard: incoming starts with a slightly edited/re-formatted
+        //     version of all of previous followed by new continuation speech.
+        if (nextNorm.size > prevNorm.size && prevNorm.size >= 6) {
+            val openingWindow = minOf(6, prevNorm.size)
+            val prevOpening = prevNorm.take(openingWindow)
+            val nextOpening = nextNorm.take(minOf(openingWindow + 2, nextNorm.size)).toSet()
+            val openingHits = prevOpening.count { it in nextOpening }
+            val requiredHits = if (openingWindow >= 5) 3 else 2
+            if (openingHits >= requiredHits) {
+                val headLen = minOf(nextNorm.size, (prevNorm.size * 1.15).toInt().coerceAtLeast(prevNorm.size))
+                val headNorm = nextNorm.take(headLen)
+                if (isLikelySameUtteranceRewrite(prevNorm, headNorm, threshold = 0.78)) {
+                    return incoming
+                }
+            }
+        }
+
         // 3. Previous already ends with incoming verbatim (normalized).
         if (nextNorm.size >= 2 && prevNorm.size >= nextNorm.size &&
             prevNorm.takeLast(nextNorm.size) == nextNorm
