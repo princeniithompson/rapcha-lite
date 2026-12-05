@@ -10,6 +10,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -112,6 +115,12 @@ internal class IdleBubbleNativeView(
 
     private val pressInterpolator = DecelerateInterpolator(1.5f)
     private val releaseInterpolator = OvershootInterpolator(1.6f)
+    private val revealPopInterpolator = OvershootInterpolator(1.15f)
+    private val concealFadeInterpolator = DecelerateInterpolator(1.4f)
+    private val animHandler = Handler(Looper.getMainLooper())
+    private var visibilityAnimRunnable: Runnable? = null
+    private var revealProgress: Float = 1f
+    private var revealScaleFactor: Float = 1f
     private var tuckProgress: Float = 0f
 
     private var lastRawX = 0f
@@ -276,6 +285,96 @@ internal class IdleBubbleNativeView(
         invalidate()
     }
 
+    fun isFullyVisible(): Boolean = revealProgress >= 0.99f && visibilityAnimRunnable == null
+
+    fun cancelVisibilityAnimation(snapVisible: Boolean = true) {
+        visibilityAnimRunnable?.let { animHandler.removeCallbacks(it) }
+        visibilityAnimRunnable = null
+        if (snapVisible && (revealProgress != 1f || revealScaleFactor != 1f)) {
+            revealProgress = 1f
+            revealScaleFactor = 1f
+            invalidate()
+        }
+    }
+
+    /**
+     * Wall-clock pop-in rendered directly inside [onDraw] (never animates alpha on the top-level
+     * WindowManager root view and never starts at invisible alpha 0f on frame 1). Works smoothly
+     * on Samsung One UI / low-end GPUs and even when system animations are turned off.
+     */
+    fun startRevealAnimation(durationMs: Long = 150L, onComplete: () -> Unit = {}) {
+        cancelVisibilityAnimation(snapVisible = false)
+        animate().cancel()
+        scaleX = 1f
+        scaleY = 1f
+        alpha = 1f
+
+        val startAlpha = 0.42f
+        val startScale = 0.88f
+        revealProgress = startAlpha
+        revealScaleFactor = startScale
+        invalidate()
+
+        val safeDuration = durationMs.coerceAtLeast(16L)
+        val startTimeMs = SystemClock.uptimeMillis()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (visibilityAnimRunnable !== this) return
+                val elapsed = (SystemClock.uptimeMillis() - startTimeMs).coerceAtLeast(0L)
+                val raw = (elapsed.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                val easedAlpha = raw
+                val easedScale = revealPopInterpolator.getInterpolation(raw)
+                revealProgress = (startAlpha + (1f - startAlpha) * easedAlpha).coerceIn(0f, 1f)
+                revealScaleFactor = startScale + (1f - startScale) * easedScale
+                invalidate()
+                if (raw < 1f) {
+                    animHandler.postDelayed(this, 16L)
+                } else {
+                    visibilityAnimRunnable = null
+                    revealProgress = 1f
+                    revealScaleFactor = 1f
+                    invalidate()
+                    onComplete()
+                }
+            }
+        }
+        visibilityAnimRunnable = runnable
+        animHandler.postDelayed(runnable, 16L)
+    }
+
+    /**
+     * Wall-clock conceal fade rendered inside [onDraw] so the top-level overlay root never gets
+     * left at alpha 0f by ViewPropertyAnimator races.
+     */
+    fun startConcealAnimation(durationMs: Long = 115L, onComplete: () -> Unit) {
+        cancelVisibilityAnimation(snapVisible = false)
+        val startAlpha = revealProgress.coerceIn(0.05f, 1f)
+        val startScale = revealScaleFactor.coerceIn(0.85f, 1.05f)
+        val safeDuration = durationMs.coerceAtLeast(16L)
+        val startTimeMs = SystemClock.uptimeMillis()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (visibilityAnimRunnable !== this) return
+                val elapsed = (SystemClock.uptimeMillis() - startTimeMs).coerceAtLeast(0L)
+                val raw = (elapsed.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                val eased = concealFadeInterpolator.getInterpolation(raw)
+                revealProgress = (startAlpha * (1f - eased)).coerceIn(0f, 1f)
+                revealScaleFactor = startScale + (0.86f - startScale) * eased
+                invalidate()
+                if (raw < 1f) {
+                    animHandler.postDelayed(this, 16L)
+                } else {
+                    visibilityAnimRunnable = null
+                    revealProgress = 0f
+                    revealScaleFactor = 0.86f
+                    onComplete()
+                }
+            }
+        }
+        visibilityAnimRunnable = runnable
+        animHandler.postDelayed(runnable, 16L)
+    }
+
     private fun animateTouchScale(
         targetScale: Float,
         durationMs: Long,
@@ -417,19 +516,20 @@ internal class IdleBubbleNativeView(
 
         iconBitmap?.let { bmp ->
             val tuckScale = 1f - (0.06f * tuckProgress)
-            val halfImg = (imageSize * tuckScale) / 2f
+            val halfImg = (imageSize * tuckScale * revealScaleFactor) / 2f
             dstRect.set(
                 bubbleCenterX - halfImg,
                 innerCenterY - halfImg,
                 bubbleCenterX + halfImg,
                 innerCenterY + halfImg
             )
-            bitmapPaint.alpha = when {
+            val baseAlpha = when {
                 tuckProgress > 0.004f -> ((1f - 0.55f * tuckProgress) * 255f).toInt().coerceIn(115, 255)
                 isHalfTucked -> 115
                 effectiveShrunk -> 217
                 else -> 255
             }
+            bitmapPaint.alpha = (baseAlpha * revealProgress).toInt().coerceIn(0, 255)
             canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
         }
 
@@ -513,6 +613,7 @@ internal class IdleBubbleNativeView(
     }
 
     fun release() {
+        cancelVisibilityAnimation(snapVisible = false)
         removeCallbacks(longPressRunnable)
         animate().cancel()
         iconBitmap?.recycle()

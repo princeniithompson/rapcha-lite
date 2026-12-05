@@ -19,8 +19,6 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import kotlin.math.hypot
 import androidx.compose.runtime.collectAsState
@@ -81,8 +79,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
     companion object {
         private const val TAG = "FloatingOverlayWinMgr"
         private const val SHRINK_TIMEOUT_MS = 3000L
-        const val BUBBLE_ANIM_MS = 180L
-        private const val BUBBLE_CONCEAL_MS = 150L
+        const val BUBBLE_ANIM_MS = 150L
+        private const val BUBBLE_CONCEAL_MS = 115L
 
         private val ATTACH_BACKOFF_MS = longArrayOf(250L, 1_000L, 3_000L, 10_000L)
 
@@ -168,8 +166,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
     private var isEnteringMultiSelect = false
     private var overlayHalfTucked = false
     private var wasHalfTuckedAtTouchDown = false
-    private val revealInterpolator = OvershootInterpolator(1.2f)
-    private val concealInterpolator = DecelerateInterpolator(1.4f)
+    @Volatile
+    private var isRevealing = false
+    private var visibilityAnimToken = 0
 
     @Volatile
     var lastHideReason: String? = null
@@ -544,15 +543,21 @@ class FloatingOverlayWindowManager(private val context: Context) {
             overlayShrunk.collect { syncIdleBubbleState() }
         }
         scope.launch {
+            var previousRepairKind = A11yWatchdog.repairKind.value
             A11yWatchdog.repairKind.collect { kind ->
+                val wasRepairing = previousRepairKind != A11yRepairKind.NONE
+                previousRepairKind = kind
                 syncIdleBubbleState()
                 if (kind != A11yRepairKind.NONE) {
                     val root = overlayView ?: return@collect
                     if (!root.isAttachedToWindow) {
                         attachWithRetry("a11y_repair")
                     }
+                    if (!overlayExpanded.value && (root.visibility != View.VISIBLE || isConcealing)) {
+                        prepareCollapsedAwakeLayout(commitLayout = false)
+                    }
                     revealBubble(root)
-                } else if (kind == A11yRepairKind.NONE &&
+                } else if (wasRepairing &&
                     !FloatingBubbleManager.isKeyboardVisible.value &&
                     !FloatingBubbleManager.isAlwaysOnScreen.value &&
                     !overlayRecording.value &&
@@ -877,10 +882,10 @@ class FloatingOverlayWindowManager(private val context: Context) {
     }
 
     /**
-     * Silently places the collapsed lifesaver window at its awake non-bezel resting position
+     * Prepares the collapsed lifesaver window at its awake non-bezel resting position
      * (20dp off edge, saved Y) before popping into view.
      */
-    private fun prepareCollapsedAwakeLayout() {
+    private fun prepareCollapsedAwakeLayout(commitLayout: Boolean = true) {
         val lp = layoutParams ?: return
         val density = context.resources.displayMetrics.density
         val windowSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
@@ -890,20 +895,23 @@ class FloatingOverlayWindowManager(private val context: Context) {
         overlayHalfTucked = false
         wasHalfTuckedAtTouchDown = false
         overlayShrunk.value = false
+        idleBubbleView?.visibility = View.VISIBLE
         idleBubbleView?.setTuckProgress(0f)
         syncIdleBubbleState()
 
         val changed = lp.width != windowSize ||
             lp.height != windowSize ||
             lp.x != targetX ||
-            lp.y != targetY
+            lp.y != targetY ||
+            lp.alpha != 1f
         lp.width = windowSize
         lp.height = windowSize
         lp.gravity = Gravity.TOP or Gravity.START
         lp.flags = OVERLAY_WINDOW_FLAGS
+        lp.alpha = 1f
         lp.x = targetX
         lp.y = targetY
-        if (changed && isAttached()) {
+        if (commitLayout && changed && isAttached()) {
             try {
                 windowManager?.updateViewLayout(overlayView, lp)
             } catch (e: Exception) {
@@ -920,7 +928,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     attachWithRetry("always_on_screen")
                 }
                 if (!overlayExpanded.value && (root.visibility != View.VISIBLE || isConcealing)) {
-                    prepareCollapsedAwakeLayout()
+                    prepareCollapsedAwakeLayout(commitLayout = false)
                 } else {
                     wakeFromHalfTuck(animatePosition = true)
                 }
@@ -1519,7 +1527,10 @@ class FloatingOverlayWindowManager(private val context: Context) {
         idleBubbleView?.setTuckProgress(0f)
         dragSnapHandler.cancel()
         dragSnapHandler.updateImeTopPx(FloatingBubbleManager.imeTopPx.value)
+        visibilityAnimToken++
         isConcealing = false
+        isRevealing = false
+        idleBubbleView?.cancelVisibilityAnimation(snapVisible = true)
         root.animate().cancel()
         root.alpha = 1f
         root.scaleX = 1f
@@ -1681,14 +1692,14 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 attachWithRetry(trigger)
             }
             if (!overlayExpanded.value && (root.visibility != View.VISIBLE || isConcealing)) {
-                prepareCollapsedAwakeLayout()
+                prepareCollapsedAwakeLayout(commitLayout = false)
                 revealBubble(root)
                 resetInactivityTimer(keepShrunk = false)
             } else if (overlayExpanded.value) {
                 if (root.visibility != View.VISIBLE) {
                     setViewVisibilityImmediate(root, true, null)
                 }
-            } else {
+            } else if (!isRevealing && !overlayHalfTucked && idleBubbleView?.isFullyVisible() != true) {
                 revealBubble(root)
             }
         }
@@ -1718,7 +1729,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 } else if (!overlayRecording.value) {
                     if (root.visibility != View.VISIBLE || isConcealing) {
                         // Pop cleanly into view at the awake non-bezel resting spot (zero Y jump)
-                        prepareCollapsedAwakeLayout()
+                        prepareCollapsedAwakeLayout(commitLayout = false)
                         revealBubble(root)
                         resetInactivityTimer(keepShrunk = false)
                     } else if (overlayHalfTucked) {
@@ -1726,6 +1737,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
                         wakeFromHalfTuck(animatePosition = true)
                         resetInactivityTimer(keepShrunk = false)
                     } else {
+                        if (!isRevealing && idleBubbleView?.isFullyVisible() != true) {
+                            revealBubble(root)
+                        }
                         resetInactivityTimer(keepShrunk = false)
                     }
                 } else {
@@ -1749,7 +1763,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 ) {
                     // Already sleeping in the bezel: stay peacefully hidden when keyboard closes.
                 } else if (root.visibility != View.VISIBLE || isConcealing) {
-                    prepareCollapsedAwakeLayout()
+                    prepareCollapsedAwakeLayout(commitLayout = false)
                     revealBubble(root)
                     resetInactivityTimer(keepShrunk = false)
                 } else if (
@@ -1789,33 +1803,62 @@ class FloatingOverlayWindowManager(private val context: Context) {
     }
 
     private fun revealBubble(root: View) {
-        isConcealing = false
         if (!root.isAttachedToWindow) {
             attachWithRetry("reveal")
         }
-        if (root.visibility == View.VISIBLE && root.alpha >= 0.99f && root.scaleX >= 0.99f) {
+        if (root.visibility == View.VISIBLE && !isConcealing && !overlayHalfTucked &&
+            (isRevealing || overlayExpanded.value || idleBubbleView?.isFullyVisible() == true)
+        ) {
             overlayBubbleVisible.value = true
             setOverlayRendering(overlayExpanded.value)
             return
         }
+
+        val token = ++visibilityAnimToken
+        isConcealing = false
+        isRevealing = !overlayExpanded.value
         root.animate().cancel()
-        root.alpha = 0f
-        root.scaleX = 0.82f
-        root.scaleY = 0.82f
+        // Never animate alpha=0 on the WindowManager root view: on Samsung One UI / Android 14
+        // a GONE -> VISIBLE overlay whose root renders frame 1 at alpha=0 can stay invisible in
+        // SurfaceFlinger until updateViewLayout + child invalidate runs 3s later on idle tuck.
+        root.alpha = 1f
+        root.scaleX = 1f
+        root.scaleY = 1f
+        if (!overlayExpanded.value) {
+            idleBubbleView?.visibility = View.VISIBLE
+        }
         setViewVisibilityImmediate(root, true, null)
+
+        val lp = layoutParams
+        if (lp != null && root.isAttachedToWindow) {
+            lp.alpha = 1f
+            try {
+                windowManager?.updateViewLayout(root, lp)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed committing overlay layout on reveal", e)
+            }
+        }
+        root.requestLayout()
+        root.invalidate()
+
         root.post {
             if (root.isAttachedToWindow && root.visibility == View.VISIBLE) {
                 BubbleHealthLog.confirmBubbleVisible(context, "reveal_visible")
             }
         }
-        root.animate()
-            .alpha(1f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(BUBBLE_ANIM_MS)
-            .setInterpolator(revealInterpolator)
-            .setStartDelay(0L)
-            .start()
+
+        if (!overlayExpanded.value) {
+            val bubble = idleBubbleView
+            if (bubble != null) {
+                bubble.startRevealAnimation(BUBBLE_ANIM_MS) {
+                    if (token == visibilityAnimToken) {
+                        isRevealing = false
+                    }
+                }
+            } else {
+                isRevealing = false
+            }
+        }
     }
 
     private fun concealBubble(root: View, hideReason: String) {
@@ -1824,28 +1867,35 @@ class FloatingOverlayWindowManager(private val context: Context) {
             setOverlayRendering(false)
             return
         }
+        val token = ++visibilityAnimToken
+        isRevealing = false
         isConcealing = true
         root.animate().cancel()
         BubbleHealthLog.cancelShowOpportunity(context, hideReason)
         lastHideReason = hideReason
-        root.animate()
-            .alpha(0f)
-            .scaleX(0.85f)
-            .scaleY(0.85f)
-            .setDuration(BUBBLE_CONCEAL_MS)
-            .setInterpolator(concealInterpolator)
-            .setStartDelay(0L)
-            .withEndAction {
-                isConcealing = false
-                overlayHalfTucked = false
-                idleBubbleView?.setTuckProgress(0f)
-                syncIdleBubbleState()
-                setViewVisibilityImmediate(root, false, hideReason)
-                root.alpha = 1f
-                root.scaleX = 1f
-                root.scaleY = 1f
+
+        fun finishConceal() {
+            if (token != visibilityAnimToken) return
+            isConcealing = false
+            overlayHalfTucked = false
+            wasHalfTuckedAtTouchDown = false
+            idleBubbleView?.cancelVisibilityAnimation(snapVisible = true)
+            idleBubbleView?.setTuckProgress(0f)
+            syncIdleBubbleState()
+            setViewVisibilityImmediate(root, false, hideReason)
+            root.alpha = 1f
+            root.scaleX = 1f
+            root.scaleY = 1f
+        }
+
+        val bubble = idleBubbleView
+        if (!overlayExpanded.value && bubble != null && bubble.visibility == View.VISIBLE) {
+            bubble.startConcealAnimation(BUBBLE_CONCEAL_MS) {
+                finishConceal()
             }
-            .start()
+        } else {
+            finishConceal()
+        }
     }
 
     @Volatile
@@ -1857,9 +1907,21 @@ class FloatingOverlayWindowManager(private val context: Context) {
             val wasVisibleOrPending = (root?.visibility == View.VISIBLE) ||
                 isConcealing ||
                 BubbleHealthLog.hasPendingOpportunity()
+            visibilityAnimToken++
             isConcealing = false
+            isRevealing = false
+            overlayHalfTucked = false
+            wasHalfTuckedAtTouchDown = false
             root?.animate()?.cancel()
-            root?.let { setViewVisibilityImmediate(it, false, reason) }
+            idleBubbleView?.cancelVisibilityAnimation(snapVisible = true)
+            idleBubbleView?.setTuckProgress(0f)
+            syncIdleBubbleState()
+            root?.let {
+                it.alpha = 1f
+                it.scaleX = 1f
+                it.scaleY = 1f
+                setViewVisibilityImmediate(it, false, reason)
+            }
             if (wasVisibleOrPending) {
                 BubbleHealthLog.cancelShowOpportunity(context, reason)
             }
@@ -1881,7 +1943,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
                         setViewVisibilityImmediate(root, true, null)
                     }
                 } else {
+                    prepareCollapsedAwakeLayout(commitLayout = false)
                     revealBubble(root)
+                    resetInactivityTimer(keepShrunk = false)
                 }
             } else {
                 concealBubble(root, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
@@ -1899,13 +1963,31 @@ class FloatingOverlayWindowManager(private val context: Context) {
         val root = overlayView ?: return
         if (!isSessionActive && !isKeyboardOpen && !repairActive) {
             if (!alwaysOn) {
+                visibilityAnimToken++
+                isConcealing = false
+                isRevealing = false
+                overlayHalfTucked = false
+                wasHalfTuckedAtTouchDown = false
                 mainHandler.removeCallbacks(shrinkRunnable)
+                idleBubbleView?.cancelVisibilityAnimation(snapVisible = true)
+                idleBubbleView?.setTuckProgress(0f)
+                syncIdleBubbleState()
+                root.alpha = 1f
+                root.scaleX = 1f
+                root.scaleY = 1f
                 setViewVisibilityImmediate(root, false, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
                 BubbleHealthLog.cancelShowOpportunity(context, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
             } else {
                 if (!root.isAttachedToWindow) {
                     attachWithRetry("update_visibility")
                 }
+                visibilityAnimToken++
+                isConcealing = false
+                isRevealing = false
+                root.alpha = 1f
+                root.scaleX = 1f
+                root.scaleY = 1f
+                idleBubbleView?.cancelVisibilityAnimation(snapVisible = true)
                 setViewVisibilityImmediate(root, true, null)
                 if (!overlayExpanded.value && !overlayHalfTucked && !isTelescopeOverlayActive()) {
                     mainHandler.removeCallbacks(shrinkRunnable)
@@ -1916,7 +1998,23 @@ class FloatingOverlayWindowManager(private val context: Context) {
             if (!root.isAttachedToWindow) {
                 attachWithRetry("update_visibility")
             }
+            visibilityAnimToken++
+            isConcealing = false
+            isRevealing = false
+            root.alpha = 1f
+            root.scaleX = 1f
+            root.scaleY = 1f
+            idleBubbleView?.cancelVisibilityAnimation(snapVisible = true)
             setViewVisibilityImmediate(root, true, null)
+            layoutParams?.let { lp ->
+                if (root.isAttachedToWindow) {
+                    lp.alpha = 1f
+                    try {
+                        windowManager?.updateViewLayout(root, lp)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
         }
     }
 

@@ -82,9 +82,55 @@ class KeyboardSettleStateMachine(
 
     companion object {
         const val KEYBOARD_WATCH_MS = 250L
+        const val KEYBOARD_FAST_RECHECK_MS = 140L
         const val KEYBOARD_HIDE_SETTLE_MS = 0L
         const val KEYBOARD_SECOND_CHECK_MS = 250L
         const val FALLBACK_EDITABLE_EXPIRY_MS = 1_500L
+    }
+}
+
+/**
+ * Decides whether the accessibility worker should schedule a single bounded follow-up check
+ * after an event (zero idle polling). Catches slow-animating IME windows on budget phones
+ * (e.g. Samsung A15) where TYPE_VIEW_FOCUSED or TYPE_WINDOWS_CHANGED arrives slightly before
+ * Gboard's TYPE_INPUT_METHOD window reports non-zero bounds.
+ */
+object KeyboardWatchPolicy {
+    /**
+     * Returns the delay in ms for a single one-shot recheck, or `null` if no recheck is needed.
+     */
+    fun recheckDelayMs(
+        hasWindowEvent: Boolean,
+        isWindowsChangedEvent: Boolean,
+        imeWindowEntryPresent: Boolean,
+        isImeWindowPresent: Boolean,
+        wasImePresent: Boolean,
+        focusedEditableConfirmed: Boolean,
+        previousVisible: Boolean?,
+        settledVisible: Boolean,
+        imeWindowChanged: Boolean,
+        imeStateChanged: Boolean
+    ): Long? {
+        // Fast recheck when an editable field just gained focus or an IME window appeared with
+        // 0x0 bounds (sliding in) or windows changed while IME hasn't reported visible yet.
+        val expectingImeSoon = !isImeWindowPresent && (
+            focusedEditableConfirmed ||
+                imeWindowEntryPresent ||
+                isWindowsChangedEvent
+            )
+        if (expectingImeSoon) {
+            return KeyboardSettleStateMachine.KEYBOARD_FAST_RECHECK_MS
+        }
+        val standardSettleWatch = hasWindowEvent && (
+            wasImePresent ||
+                isImeWindowPresent ||
+                focusedEditableConfirmed ||
+                previousVisible == true ||
+                previousVisible != settledVisible ||
+                imeWindowChanged ||
+                imeStateChanged
+            )
+        return if (standardSettleWatch) KeyboardSettleStateMachine.KEYBOARD_WATCH_MS else null
     }
 }
 

@@ -1,10 +1,10 @@
 package com.princeniithompson.rapcha.service.floating
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.animation.TimeInterpolator
-import android.animation.ValueAnimator
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
@@ -358,7 +358,8 @@ class FloatingDragSnapHandler(private val context: Context) {
     var originalYRatio = 0.52f
         private set
 
-    private var snapAnimator: ValueAnimator? = null
+    private val snapHandler = Handler(Looper.getMainLooper())
+    private var snapRunnable: Runnable? = null
 
     init {
         loadPreferences()
@@ -539,7 +540,7 @@ class FloatingDragSnapHandler(private val context: Context) {
         val maxY = (screenHeight - estWindowHeightPx - (16 * density).toInt())
             .coerceAtLeast(topY)
 
-        snapAnimator?.cancel()
+        cancel()
         val oldX = lp.x
         val oldY = lp.y
 
@@ -732,7 +733,7 @@ class FloatingDragSnapHandler(private val context: Context) {
     ) {
         val startX = lp.x
         val startY = lp.y
-        snapAnimator?.cancel()
+        cancel()
         if (startX == targetX && startY == targetY) {
             onFrameFraction?.invoke(1f)
             onComplete()
@@ -741,61 +742,54 @@ class FloatingDragSnapHandler(private val context: Context) {
         val screenWidth = context.resources.displayMetrics.widthPixels
         val totalDistX = (targetX - startX).toFloat()
         val totalDistY = (targetY - startY).toFloat()
+        val safeDuration = durationMs.coerceAtLeast(16L)
+        val startTimeMs = SystemClock.uptimeMillis()
 
-        snapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durationMs
-            this.interpolator = interpolator
-            var cancelled = false
-            addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                onFrameFraction?.invoke(f)
-                val rawNextX = (startX + totalDistX * f).toInt()
-                val nextX = if (allowOffscreenX || lp.width == WindowManager.LayoutParams.MATCH_PARENT) {
-                    if (lp.width == WindowManager.LayoutParams.MATCH_PARENT) 0 else rawNextX
+        val runnable = object : Runnable {
+            override fun run() {
+                if (snapRunnable !== this) return
+                val elapsed = (SystemClock.uptimeMillis() - startTimeMs).coerceAtLeast(0L)
+                val raw = (elapsed.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                val f = interpolator.getInterpolation(raw)
+                onFrameFraction?.invoke(if (raw >= 1f) 1f else f)
+
+                val nextX = if (raw >= 1f) {
+                    if (lp.width == WindowManager.LayoutParams.MATCH_PARENT) 0 else targetX
                 } else {
-                    val w = if (lp.width > 0) lp.width else 0
-                    rawNextX.coerceIn(0, (screenWidth - w).coerceAtLeast(0))
-                }
-                val nextY = (startY + totalDistY * f).toInt()
-                if (nextX == lp.x && nextY == lp.y) return@addUpdateListener
-                lp.x = nextX
-                lp.y = nextY
-                if (overlayView?.isAttachedToWindow == true) {
-                    try {
-                        windowManager?.updateViewLayout(overlayView, lp)
-                    } catch (_: Throwable) {
+                    val rawNextX = (startX + totalDistX * f).toInt()
+                    if (allowOffscreenX || lp.width == WindowManager.LayoutParams.MATCH_PARENT) {
+                        if (lp.width == WindowManager.LayoutParams.MATCH_PARENT) 0 else rawNextX
+                    } else {
+                        val w = if (lp.width > 0) lp.width else 0
+                        rawNextX.coerceIn(0, (screenWidth - w).coerceAtLeast(0))
                     }
                 }
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationCancel(animation: Animator) {
-                    cancelled = true
-                }
-
-                override fun onAnimationEnd(animation: Animator) {
-                    if (cancelled) return
-                    val finalX = if (lp.width == WindowManager.LayoutParams.MATCH_PARENT) 0 else targetX
-                    onFrameFraction?.invoke(1f)
-                    if (lp.x != finalX || lp.y != targetY) {
-                        lp.x = finalX
-                        lp.y = targetY
-                        if (overlayView?.isAttachedToWindow == true) {
-                            try {
-                                windowManager?.updateViewLayout(overlayView, lp)
-                            } catch (_: Throwable) {
-                            }
+                val nextY = if (raw >= 1f) targetY else (startY + totalDistY * f).toInt()
+                if (nextX != lp.x || nextY != lp.y) {
+                    lp.x = nextX
+                    lp.y = nextY
+                    if (overlayView?.isAttachedToWindow == true) {
+                        try {
+                            windowManager?.updateViewLayout(overlayView, lp)
+                        } catch (_: Throwable) {
                         }
                     }
+                }
+                if (raw < 1f) {
+                    snapHandler.postDelayed(this, 16L)
+                } else {
+                    snapRunnable = null
                     onComplete()
                 }
-            })
-            start()
+            }
         }
+        snapRunnable = runnable
+        snapHandler.post(runnable)
     }
 
     fun cancel() {
-        snapAnimator?.cancel()
-        snapAnimator = null
+        snapRunnable?.let { snapHandler.removeCallbacks(it) }
+        snapRunnable = null
     }
 }
 

@@ -49,7 +49,7 @@ open class RapchaAccessibilityService : AccessibilityService() {
         private const val IME_KEEP_ALIVE_RETRY_MS = 1_000L
         private const val IME_KEEP_ALIVE_MAX_TTL_MS = 15L * 60L * 1000L
         const val KEYBOARD_WATCH_MS = KeyboardSettleStateMachine.KEYBOARD_WATCH_MS
-        const val EVAL_THROTTLE_MS = 85L
+        const val EVAL_THROTTLE_MS = 40L
         var instance: RapchaAccessibilityService? = null
             internal set
 
@@ -452,6 +452,7 @@ open class RapchaAccessibilityService : AccessibilityService() {
             val minImeSizePx = (com.princeniithompson.rapcha.service.floating.BubbleChromeGeometry.PIXEL_GLOW_COMPACT_IME_MIN_HEIGHT_DP *
                 resources.displayMetrics.density).toInt().coerceAtLeast(1)
             var isImeWindowPresent = false
+            var imeWindowEntryPresent = false
             var hasValidPixelGlowImeRect = false
             var imeTopPx = 0
             var pgImeLeftPx = Int.MAX_VALUE
@@ -466,6 +467,7 @@ open class RapchaAccessibilityService : AccessibilityService() {
                     continue
                 }
                 if (wType == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                    imeWindowEntryPresent = true
                     val bounds = Rect()
                     val imeVisible = try {
                         window.getBoundsInScreen(bounds)
@@ -698,11 +700,21 @@ open class RapchaAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val shouldScheduleOneShotWatch = hasWindowEvent &&
-                (wasImePresent || isImeWindowPresent || focusedEditableConfirmed || previousVisible == true || previousVisible != settledVisible || imeWindowChanged || imeStateChanged)
-            if (shouldScheduleOneShotWatch) {
+            val watchDelayMs = KeyboardWatchPolicy.recheckDelayMs(
+                hasWindowEvent = hasWindowEvent,
+                isWindowsChangedEvent = hasWindowEvent && windowEventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+                imeWindowEntryPresent = imeWindowEntryPresent,
+                isImeWindowPresent = isImeWindowPresent,
+                wasImePresent = wasImePresent,
+                focusedEditableConfirmed = focusedEditableConfirmed,
+                previousVisible = previousVisible,
+                settledVisible = settledVisible,
+                imeWindowChanged = imeWindowChanged,
+                imeStateChanged = imeStateChanged
+            )
+            if (watchDelayMs != null) {
                 mainHandler.post {
-                    scheduleKeyboardWatch()
+                    scheduleKeyboardWatch(watchDelayMs)
                 }
             }
         } catch (t: Throwable) {
@@ -797,11 +809,11 @@ open class RapchaAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun scheduleKeyboardWatch() {
+    private fun scheduleKeyboardWatch(delayMs: Long = KEYBOARD_WATCH_MS) {
         if (watchRecheckPending) return
         watchRecheckPending = true
         mainHandler.removeCallbacks(keyboardWatchRunnable)
-        mainHandler.postDelayed(keyboardWatchRunnable, KEYBOARD_WATCH_MS)
+        mainHandler.postDelayed(keyboardWatchRunnable, delayMs.coerceAtLeast(50L))
     }
 
     fun isImeVisibleNow(): Boolean {

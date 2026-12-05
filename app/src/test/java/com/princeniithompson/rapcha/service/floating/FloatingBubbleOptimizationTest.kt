@@ -135,4 +135,74 @@ class FloatingBubbleOptimizationTest {
 
         bubbleView.release()
     }
+
+    @Test
+    fun `overlay reveal keeps root alpha opaque wakes full-size first and survives rapid close reopen`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val mainLooper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        val manager = FloatingOverlayWindowManager(context)
+        manager.initOverlay(
+            onRingClick = {},
+            onCancelClick = {},
+            onCompleteClick = {}
+        )
+
+        val root = manager.overlayView!!
+        val lp = manager.layoutParams!!
+        val density = context.resources.displayMetrics.density
+        val windowSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
+        val expectedAwakeX = manager.dragSnapHandler.getCollapsedRestingX(windowSize)
+
+        // 1. First keyboard open: immediately VISIBLE, root alpha stays 1f (never 0f), awake resting X
+        manager.onKeyboardVisibilityChanged(isVisible = true, isSessionActive = false)
+        assertEquals(android.view.View.VISIBLE, root.visibility)
+        assertEquals(1f, root.alpha, 0.001f)
+        assertEquals(1f, root.scaleX, 0.001f)
+        assertEquals(expectedAwakeX, lp.x)
+
+        // After reveal animation completes (200ms), bubble is still awake at resting X (not tucked yet)
+        mainLooper.idleFor(java.time.Duration.ofMillis(200))
+        assertEquals(android.view.View.VISIBLE, root.visibility)
+        assertEquals(1f, root.alpha, 0.001f)
+        assertEquals(expectedAwakeX, lp.x)
+
+        // 2. After 3s idle timeout + 240ms tuck animation, bubble tucks into the edge bezel
+        mainLooper.idleFor(java.time.Duration.ofMillis(3_300))
+        assertTrue("Expected bubble to tuck toward bezel after 3s idle", lp.x != expectedAwakeX)
+
+        // 3. Close keyboard, then rapidly reopen mid-conceal (50ms later):
+        // must immediately return VISIBLE at awake resting X with root alpha 1f
+        manager.onKeyboardVisibilityChanged(isVisible = false, isSessionActive = false)
+        mainLooper.idleFor(java.time.Duration.ofMillis(50))
+        manager.onKeyboardVisibilityChanged(isVisible = true, isSessionActive = false)
+        assertEquals(android.view.View.VISIBLE, root.visibility)
+        assertEquals(1f, root.alpha, 0.001f)
+        assertEquals(expectedAwakeX, lp.x)
+
+        // 4. Full close -> wait for conceal to complete -> reopen -> still awake full-size first
+        manager.onKeyboardVisibilityChanged(isVisible = false, isSessionActive = false)
+        mainLooper.idleFor(java.time.Duration.ofMillis(250))
+        assertEquals(android.view.View.GONE, root.visibility)
+
+        manager.onKeyboardVisibilityChanged(isVisible = true, isSessionActive = false)
+        assertEquals(android.view.View.VISIBLE, root.visibility)
+        assertEquals(1f, root.alpha, 0.001f)
+        assertEquals(expectedAwakeX, lp.x)
+
+        // Ensure remaining reveal completes cleanly without regressing to GONE
+        mainLooper.idleFor(java.time.Duration.ofMillis(250))
+        assertEquals(android.view.View.VISIBLE, root.visibility)
+        assertEquals(expectedAwakeX, lp.x)
+
+        // 5. Watchdog/restore recovery after tuck also wakes full-size at resting X
+        mainLooper.idleFor(java.time.Duration.ofMillis(3_300))
+        assertTrue("Expected bubble to tuck again after 3s idle", lp.x != expectedAwakeX)
+        manager.restoreOverlayVisibility(isKeyboardOpen = true)
+        mainLooper.idleFor(java.time.Duration.ofMillis(50))
+        assertEquals(android.view.View.VISIBLE, root.visibility)
+        assertEquals(1f, root.alpha, 0.001f)
+        assertEquals(expectedAwakeX, lp.x)
+
+        manager.onDestroy()
+    }
 }

@@ -117,6 +117,76 @@ class BubbleReliabilityTest {
     }
 
     @Test
+    fun `keyboard watch policy schedules fast recheck for opening IME and zero polling when idle`() {
+        // EditText focused before Gboard window appears -> fast 140ms recheck even without window event
+        assertEquals(
+            KeyboardSettleStateMachine.KEYBOARD_FAST_RECHECK_MS,
+            KeyboardWatchPolicy.recheckDelayMs(
+                hasWindowEvent = false,
+                isWindowsChangedEvent = false,
+                imeWindowEntryPresent = false,
+                isImeWindowPresent = false,
+                wasImePresent = false,
+                focusedEditableConfirmed = true,
+                previousVisible = false,
+                settledVisible = false,
+                imeWindowChanged = false,
+                imeStateChanged = false
+            )
+        )
+
+        // TYPE_INPUT_METHOD present with 0x0 bounds mid-slide -> fast 140ms recheck
+        assertEquals(
+            KeyboardSettleStateMachine.KEYBOARD_FAST_RECHECK_MS,
+            KeyboardWatchPolicy.recheckDelayMs(
+                hasWindowEvent = true,
+                isWindowsChangedEvent = false,
+                imeWindowEntryPresent = true,
+                isImeWindowPresent = false,
+                wasImePresent = false,
+                focusedEditableConfirmed = false,
+                previousVisible = false,
+                settledVisible = false,
+                imeWindowChanged = false,
+                imeStateChanged = false
+            )
+        )
+
+        // Samsung Finder reopen where Search EditText kept focus -> TYPE_WINDOWS_CHANGED triggers fast recheck
+        assertEquals(
+            KeyboardSettleStateMachine.KEYBOARD_FAST_RECHECK_MS,
+            KeyboardWatchPolicy.recheckDelayMs(
+                hasWindowEvent = true,
+                isWindowsChangedEvent = true,
+                imeWindowEntryPresent = false,
+                isImeWindowPresent = false,
+                wasImePresent = false,
+                focusedEditableConfirmed = false,
+                previousVisible = false,
+                settledVisible = false,
+                imeWindowChanged = false,
+                imeStateChanged = false
+            )
+        )
+
+        // Idle non-window event with no IME and no editable focus -> null (zero idle polling)
+        assertNull(
+            KeyboardWatchPolicy.recheckDelayMs(
+                hasWindowEvent = false,
+                isWindowsChangedEvent = false,
+                imeWindowEntryPresent = false,
+                isImeWindowPresent = false,
+                wasImePresent = false,
+                focusedEditableConfirmed = false,
+                previousVisible = false,
+                settledVisible = false,
+                imeWindowChanged = false,
+                imeStateChanged = false
+            )
+        )
+    }
+
+    @Test
     fun `visibility watchdog pauses on screen off requires two grace ticks and resets when healthy`() {
         var state = VisibilityWatchdogDecision.WatchdogState()
 
