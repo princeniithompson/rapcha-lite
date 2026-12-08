@@ -132,11 +132,25 @@ class AiStudioAutomationEngine(private val context: Context) {
     }
 
     companion object {
+        const val MAX_BACKGROUND_AUTOMATION_MS = 45_000L
+
         fun shouldAllowHiddenBrowser(
             hasVerifiedWorkingKey: Boolean,
             onboardingCompleted: Boolean,
             forceRecovery: Boolean = false
         ): Boolean = forceRecovery || !hasVerifiedWorkingKey || !onboardingCompleted
+
+        internal fun redactUrlForTelemetry(rawUrl: String): String {
+            if (rawUrl.isBlank()) return "blank"
+            return try {
+                val uri = android.net.Uri.parse(rawUrl)
+                val host = uri.host.orEmpty()
+                val path = uri.path.orEmpty().take(48)
+                if (host.isBlank()) "unknown" else "$host$path"
+            } catch (_: Throwable) {
+                "invalid_url"
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -472,6 +486,34 @@ class AiStudioAutomationEngine(private val context: Context) {
 
     fun openDiagnosticsBrowser() {
         _state.value = _state.value.copy(showBrowserToUser = true)
+    }
+
+    /**
+     * Surfaces the AI Studio WebView to the user so they can resolve any new consent prompt,
+     * region check, or 2FA challenge while automatic key capture stays active.
+     */
+    fun openGooglePageForUser(emailHint: String? = null) {
+        val wv = createOrReuseWebView(forceRecovery = true)
+        val current = wv.url.orEmpty()
+        if (current.isBlank() || current == "about:blank") {
+            val targetUrl = if (com.princeniithompson.rapcha.data.OnboardingRepository.isGoogleSignInStarted()) {
+                ProvisioningWebMath.AI_STUDIO_API_KEYS_URL
+            } else {
+                ProvisioningWebMath.buildGoogleSignInUrl(emailHint)
+            }
+            wv.loadUrl(targetUrl)
+        }
+        _state.value = _state.value.copy(
+            showBrowserToUser = true,
+            statusDetail = "Finish setup on Google AI Studio"
+        )
+        com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+            context = appContext,
+            stage = "USER_OPEN_BROWSER",
+            outcome = "INFO",
+            detail = "url=${redactUrlForTelemetry(wv.url.orEmpty())}"
+        )
+        registerClipboardListenerIfNeeded()
     }
 
     fun hideDiagnosticsBrowser() {
@@ -823,12 +865,36 @@ class AiStudioAutomationEngine(private val context: Context) {
     private suspend fun runAutomationLoop() {
         val wv = webView ?: return
         val ctrl = controller ?: return
+        val loopStartedMs = System.currentTimeMillis()
+        com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+            context = appContext,
+            stage = "AUTOMATION_START",
+            outcome = "INFO",
+            detail = "url=${redactUrlForTelemetry(withContext(Dispatchers.Main) { wv.url.orEmpty() })}"
+        )
 
         waitUntilLoaded(wv)
         runTwoRefreshWarmupIfNeeded(wv)
 
         for (cycle in 1..16) {
             if (!scope.isActive || _state.value.keyProvisioned) return
+
+            val elapsedMs = System.currentTimeMillis() - loopStartedMs
+            if (elapsedMs >= MAX_BACKGROUND_AUTOMATION_MS) {
+                val stuckUrl = withContext(Dispatchers.Main) { webView?.url.orEmpty() }
+                com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+                    context = appContext,
+                    stage = "AUTOMATION_TIMEOUT",
+                    outcome = "TIMEOUT",
+                    elapsedMs = elapsedMs,
+                    detail = "cycle=$cycle url=${redactUrlForTelemetry(stuckUrl)}"
+                )
+                _state.value = _state.value.copy(
+                    status = ProvisioningStatus.FAILED,
+                    statusDetail = "Automatic setup took too long. Open Google AI Studio or tap Retry."
+                )
+                return
+            }
 
             while (scope.isActive && !isHostForeground && !_state.value.keyProvisioned) {
                 delay(350L)
@@ -911,15 +977,23 @@ class AiStudioAutomationEngine(private val context: Context) {
         }
 
         if (!_state.value.keyProvisioned && _state.value.status == ProvisioningStatus.PROVISIONING_BACKGROUND) {
+            val stuckUrl = withContext(Dispatchers.Main) { webView?.url.orEmpty() }
+            com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+                context = appContext,
+                stage = "AUTOMATION_EXHAUSTED",
+                outcome = "FAILED",
+                elapsedMs = (System.currentTimeMillis() - loopStartedMs).coerceAtLeast(0L),
+                detail = "cycles=16 url=${redactUrlForTelemetry(stuckUrl)}"
+            )
             _state.value = _state.value.copy(
                 status = ProvisioningStatus.FAILED,
-                statusDetail = "Could not finish automatic key setup"
+                statusDetail = "Could not finish automatic key setup. Open Google AI Studio or tap Retry."
             )
         }
     }
 
     private suspend fun waitUntilLoaded(wv: WebView) {
-        for (i in 0 until 60) {
+        for (i in 0 until 40) {
             val ready = withContext(Dispatchers.Main) {
                 !_state.value.isPageLoading && wv.progress >= 100
             }
@@ -959,7 +1033,7 @@ class AiStudioAutomationEngine(private val context: Context) {
     private suspend fun waitForPageFullyLoaded(wv: WebView, ctrl: FindInPageController) {
         var consecutiveReady = 0
         var lastReadyUrl = ""
-        for (attempt in 0 until 24) {
+        for (attempt in 0 until 14) {
             val probe = ctrl.probePageReadiness()
             if (probe.ready && probe.url.isNotEmpty()) {
                 if (probe.url == lastReadyUrl) {
@@ -1035,8 +1109,17 @@ class AiStudioAutomationEngine(private val context: Context) {
             scrubClipboardAfterCapture(key.length)
         }
 
+        val verifyStartedMs = System.currentTimeMillis()
         val verifyResult = ApiKeyVault.verifyApiKeyWithGemini(appContext, key)
+        val verifyElapsedMs = (System.currentTimeMillis() - verifyStartedMs).coerceAtLeast(0L)
         if (verifyResult.kind == ApiKeyVault.KeyVerifyKind.INVALID) {
+            com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+                context = appContext,
+                stage = "KEY_CAPTURED_VERIFY",
+                outcome = "INVALID_KEY",
+                elapsedMs = verifyElapsedMs,
+                detail = verifyResult.reason
+            )
             ApiKeyVault.clearUserKeyOnly(appContext)
             _state.value = _state.value.copy(
                 status = ProvisioningStatus.PROVISIONING_BACKGROUND,
@@ -1046,6 +1129,34 @@ class AiStudioAutomationEngine(private val context: Context) {
             )
             return
         }
+
+        if (verifyResult.kind == ApiKeyVault.KeyVerifyKind.NETWORK_ERROR) {
+            // Key is saved locally, but online verification hit a network error.
+            // Do NOT mark keyProvisioned=true yet so Retry cleanly re-verifies instead of deadlocking!
+            com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+                context = appContext,
+                stage = "KEY_CAPTURED_VERIFY",
+                outcome = "NET_ERROR",
+                elapsedMs = verifyElapsedMs,
+                detail = verifyResult.reason
+            )
+            _state.value = _state.value.copy(
+                status = ProvisioningStatus.FAILED,
+                keyProvisioned = false,
+                showBrowserToUser = false,
+                statusDetail = "Voice key saved, waiting for connection to verify. Tap Retry."
+            )
+            parkWebViewInStandby()
+            return
+        }
+
+        com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+            context = appContext,
+            stage = "KEY_CAPTURED_VERIFY",
+            outcome = "OK",
+            elapsedMs = verifyElapsedMs,
+            detail = if (fromClipboard) "src=clipboard" else "src=js_dom"
+        )
 
         withContext(Dispatchers.Main) {
             try {

@@ -42,6 +42,12 @@ class VoiceTypingViewModel(application: Application) : AndroidViewModel(applicat
     val isApiKeyVerified: StateFlow<Boolean> = com.princeniithompson.rapcha.core.ApiKeyVault.isApiKeyVerified
     val apiKeyErrorReason: StateFlow<String> = com.princeniithompson.rapcha.core.ApiKeyVault.apiKeyErrorReason
 
+    private val _isVerifyingApiKey = MutableStateFlow(false)
+    val isVerifyingApiKey: StateFlow<Boolean> = _isVerifyingApiKey.asStateFlow()
+
+    private val _apiKeyVerifyError = MutableStateFlow("")
+    val apiKeyVerifyError: StateFlow<String> = _apiKeyVerifyError.asStateFlow()
+
     @Volatile
     private var lastVerifiedCheckKey: String = ""
 
@@ -122,14 +128,61 @@ class VoiceTypingViewModel(application: Application) : AndroidViewModel(applicat
             com.princeniithompson.rapcha.core.ApiKeyVault.apiKeyErrorReason.value.isBlank()
     }
 
-    fun verifyCurrentApiKeyIfNeeded() {
+    fun verifyCurrentApiKeyIfNeeded(force: Boolean = false) {
         val key = effectiveApiKey.trim()
         if (com.princeniithompson.rapcha.core.ApiConfig.isPlaceholder(key)) return
-        if (com.princeniithompson.rapcha.core.ApiKeyVault.currentApiKeyVerified) return
-        if (key == lastVerifiedCheckKey) return
+        if (com.princeniithompson.rapcha.core.ApiKeyVault.currentApiKeyVerified) {
+            _apiKeyVerifyError.value = ""
+            return
+        }
+        if (_isVerifyingApiKey.value) return
+        if (!force && key == lastVerifiedCheckKey) return
         lastVerifiedCheckKey = key
+        _isVerifyingApiKey.value = true
+        _apiKeyVerifyError.value = ""
+        val startedAt = System.currentTimeMillis()
         viewModelScope.launch {
-            com.princeniithompson.rapcha.core.ApiKeyVault.verifyApiKeyWithGemini(getApplication(), key)
+            try {
+                val res = com.princeniithompson.rapcha.core.ApiKeyVault.verifyApiKeyWithGemini(getApplication(), key)
+                val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                when (res.kind) {
+                    com.princeniithompson.rapcha.core.ApiKeyVault.KeyVerifyKind.VALID -> {
+                        _apiKeyVerifyError.value = ""
+                        com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+                            context = getApplication(),
+                            stage = "VERIFY_KEY",
+                            outcome = "OK",
+                            elapsedMs = elapsed
+                        )
+                    }
+                    com.princeniithompson.rapcha.core.ApiKeyVault.KeyVerifyKind.INVALID -> {
+                        lastVerifiedCheckKey = ""
+                        _apiKeyVerifyError.value = res.reason
+                        com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+                            context = getApplication(),
+                            stage = "VERIFY_KEY",
+                            outcome = "INVALID_KEY",
+                            elapsedMs = elapsed,
+                            detail = res.reason
+                        )
+                    }
+                    com.princeniithompson.rapcha.core.ApiKeyVault.KeyVerifyKind.NETWORK_ERROR -> {
+                        // Crucial: clear lastVerifiedCheckKey so tapping Retry actually re-runs verification!
+                        lastVerifiedCheckKey = ""
+                        val msg = res.reason.ifBlank { "Network error" }
+                        _apiKeyVerifyError.value = "Could not verify voice key ($msg). Tap Retry."
+                        com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+                            context = getApplication(),
+                            stage = "VERIFY_KEY",
+                            outcome = "NET_ERROR",
+                            elapsedMs = elapsed,
+                            detail = msg
+                        )
+                    }
+                }
+            } finally {
+                _isVerifyingApiKey.value = false
+            }
         }
     }
 

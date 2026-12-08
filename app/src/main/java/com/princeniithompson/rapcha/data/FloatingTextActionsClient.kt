@@ -86,6 +86,23 @@ object FloatingTextActionsClient {
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     internal var httpExecutor: ((url: String, apiKey: String, bodyJson: String) -> Pair<Int, String>)? = null
+    internal var streamExecutor: ((url: String, apiKey: String, bodyJson: String, onChunkJson: (String) -> Unit) -> Int)? = null
+
+    internal fun telemetryActionLabel(request: TextActionRequest): String = when (request) {
+        is TextActionRequest.Grammar -> "GRAMMAR"
+        is TextActionRequest.Translate -> "TRANSLATE"
+        is TextActionRequest.Reply -> "REPLY_${request.length.name}"
+        is TextActionRequest.Tone -> "TONE"
+        is TextActionRequest.CustomModule -> "CUSTOM_MODULE"
+    }
+
+    internal fun sourceTextLength(request: TextActionRequest): Int = when (request) {
+        is TextActionRequest.Grammar -> request.text.length
+        is TextActionRequest.Translate -> request.text.length
+        is TextActionRequest.Reply -> request.text.length
+        is TextActionRequest.Tone -> request.text.length
+        is TextActionRequest.CustomModule -> request.text.length
+    }
 
     fun buildPrompt(request: TextActionRequest): String {
         val core = when (request) {
@@ -165,6 +182,17 @@ object FloatingTextActionsClient {
         }
     }
 
+    internal fun parseStreamFinishReason(chunkJson: String): String? {
+        return try {
+            val root = JSONObject(chunkJson)
+            val candidates = root.optJSONArray("candidates") ?: return null
+            if (candidates.length() == 0) return null
+            candidates.optJSONObject(0)?.optString("finishReason")?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     internal fun cleanModelOutput(raw: String): String {
         var text = raw.trim()
         if (text.startsWith("```") && text.endsWith("```") && text.length >= 6) {
@@ -184,8 +212,12 @@ object FloatingTextActionsClient {
     }
 
     suspend fun execute(context: Context, request: TextActionRequest): TextActionResult {
+        val startedMs = System.currentTimeMillis()
+        val actionLabel = telemetryActionLabel(request)
+        val srcLen = sourceTextLength(request)
         val apiKey = ApiConfig.resolveApiKey(context)
         if (ApiConfig.isPlaceholder(apiKey)) {
+            recordTelemetry(context, actionLabel, "NO_KEY", srcLen, 0, -1L, 0L, 0, 0, "NONE", "missing_key")
             return TextActionResult.Error("Gemini API key is required. Set it in Rapcha Settings.")
         }
         val prompt = buildPrompt(request)
@@ -195,9 +227,11 @@ object FloatingTextActionsClient {
         return withContext(Dispatchers.IO) {
             try {
                 val (code, responseBody) = executeHttp(url, apiKey, bodyJson)
+                val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
                 ApiUsageRepository.recordModulesCall(code)
                 if (code !in 200..299) {
                     Log.w(TAG, "Gemini Flash-Lite HTTP $code")
+                    recordTelemetry(context, actionLabel, "HTTP_ERROR", srcLen, 0, -1L, totalMs, code, 0, "NONE", "http_$code")
                     val detail = when (code) {
                         401, 403 -> "Invalid Gemini API key. Check it in Rapcha Settings."
                         429 -> "Rate limit reached. Please try again in a moment."
@@ -205,14 +239,19 @@ object FloatingTextActionsClient {
                     }
                     return@withContext TextActionResult.Error(detail)
                 }
+                val finishReason = parseStreamFinishReason(responseBody) ?: "NONE"
                 val parsed = parseResponseText(responseBody)
                 if (parsed.isNullOrBlank()) {
+                    recordTelemetry(context, actionLabel, "EMPTY", srcLen, 0, -1L, totalMs, code, 1, finishReason, "empty_body")
                     TextActionResult.Error("No text was returned. Tap Retry.")
                 } else {
+                    recordTelemetry(context, actionLabel, "OK", srcLen, parsed.length, totalMs, totalMs, code, 1, finishReason, "sync")
                     TextActionResult.Success(parsed)
                 }
             } catch (t: Throwable) {
+                val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
                 Log.w(TAG, "Floating text action failed: ${t.javaClass.simpleName}")
+                recordTelemetry(context, actionLabel, "NET_ERROR", srcLen, 0, -1L, totalMs, 0, 0, "NONE", t.javaClass.simpleName)
                 TextActionResult.Error("Connection error. Check internet and tap Retry.")
             }
         }
@@ -244,15 +283,16 @@ object FloatingTextActionsClient {
     /**
      * Streams a Telescope action in real time from `gemini-3.5-flash-lite` (`streamGenerateContent?alt=sse`),
      * invoking [onPartialText] as chunks arrive so the user sees text immediately instead of waiting on a spinner.
-     * No response caching: every invocation (including Retry) fetches a fresh generation.
+     * If a stream is interrupted mid-flight, automatically retries once via non-streaming `generateContent`
+     * instead of silently displaying a half-finished sentence as complete.
      */
     suspend fun executeStreaming(
         context: Context,
         request: TextActionRequest,
         onPartialText: (String) -> Unit
     ): TextActionResult {
-        // Test seam compatibility: unit tests injecting httpExecutor use the synchronous mock path.
-        if (httpExecutor != null) {
+        // Test seam compatibility: unit tests injecting httpExecutor (without streamExecutor) use the synchronous mock path.
+        if (httpExecutor != null && streamExecutor == null) {
             val res = execute(context, request)
             if (res is TextActionResult.Success) {
                 onPartialText(res.text)
@@ -260,8 +300,12 @@ object FloatingTextActionsClient {
             return res
         }
 
+        val startedMs = System.currentTimeMillis()
+        val actionLabel = telemetryActionLabel(request)
+        val srcLen = sourceTextLength(request)
         val apiKey = ApiConfig.resolveApiKey(context)
         if (ApiConfig.isPlaceholder(apiKey)) {
+            recordTelemetry(context, actionLabel, "NO_KEY", srcLen, 0, -1L, 0L, 0, 0, "NONE", "missing_key")
             return TextActionResult.Error("Gemini API key is required. Set it in Rapcha Settings.")
         }
 
@@ -271,89 +315,213 @@ object FloatingTextActionsClient {
 
         return withContext(Dispatchers.IO) {
             val accumulated = StringBuilder()
-            try {
-                val client = ApiConfig.createOkHttpClient()
-                    .newBuilder()
-                    .callTimeout(30L, TimeUnit.SECONDS)
-                    .readTimeout(25L, TimeUnit.SECONDS)
-                    .build()
-                val req = Request.Builder()
-                    .url(url)
-                    .header("x-goog-api-key", apiKey)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "text/event-stream")
-                    .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
+            var firstTokenMs = -1L
+            var chunkCount = 0
+            var latestFinishReason = "NONE"
+            var lastHttpCode = 0
 
-                client.newCall(req).execute().use { resp ->
-                    val code = resp.code
+            val processChunk: (String) -> Unit = { chunkJson ->
+                parseStreamFinishReason(chunkJson)?.let { latestFinishReason = it }
+                val delta = parseStreamChunkText(chunkJson)
+                if (delta.isNotEmpty()) {
+                    chunkCount++
+                    if (firstTokenMs < 0L) {
+                        firstTokenMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                    }
+                    accumulated.append(delta)
+                    val preview = cleanModelOutput(accumulated.toString())
+                    if (preview.isNotEmpty()) {
+                        onPartialText(preview)
+                    }
+                }
+            }
+
+            try {
+                val testStream = streamExecutor
+                if (testStream != null) {
+                    val code = testStream(url, apiKey, bodyJson, processChunk)
+                    lastHttpCode = code
                     ApiUsageRepository.recordModulesCall(code)
                     if (code !in 200..299) {
-                        Log.w(TAG, "Gemini Flash-Lite stream HTTP $code")
-                        val detail = when (code) {
-                            401, 403 -> "Invalid Gemini API key. Check it in Rapcha Settings."
-                            429 -> "Rate limit reached. Please try again in a moment."
-                            else -> "Could not generate text (HTTP $code). Tap Retry."
-                        }
-                        return@withContext TextActionResult.Error(detail)
+                        val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                        recordTelemetry(context, actionLabel, "HTTP_ERROR", srcLen, 0, firstTokenMs, totalMs, code, chunkCount, latestFinishReason, "http_$code")
+                        return@withContext TextActionResult.Error(httpErrorDetail(code))
                     }
+                } else {
+                    val client = ApiConfig.createOkHttpClient()
+                        .newBuilder()
+                        .callTimeout(30L, TimeUnit.SECONDS)
+                        .readTimeout(25L, TimeUnit.SECONDS)
+                        .build()
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("x-goog-api-key", apiKey)
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "text/event-stream")
+                        .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
 
-                    val source = resp.body?.source()
-                        ?: return@withContext TextActionResult.Error("No text was returned. Tap Retry.")
+                    client.newCall(req).execute().use { resp ->
+                        val code = resp.code
+                        lastHttpCode = code
+                        ApiUsageRepository.recordModulesCall(code)
+                        if (code !in 200..299) {
+                            Log.w(TAG, "Gemini Flash-Lite stream HTTP $code")
+                            val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                            recordTelemetry(context, actionLabel, "HTTP_ERROR", srcLen, 0, firstTokenMs, totalMs, code, chunkCount, latestFinishReason, "http_$code")
+                            return@withContext TextActionResult.Error(httpErrorDetail(code))
+                        }
 
-                    source.use { okioSource ->
-                        val eventData = StringBuilder()
-                        while (true) {
-                            val line = okioSource.readUtf8Line() ?: break
-                            when {
-                                line.startsWith("data:") -> {
-                                    val payload = line.removePrefix("data:").trim()
-                                    if (payload.isNotEmpty() && payload != "[DONE]") {
-                                        if (eventData.isNotEmpty()) eventData.append('\n')
-                                        eventData.append(payload)
+                        val source = resp.body?.source()
+                            ?: run {
+                                val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                                recordTelemetry(context, actionLabel, "EMPTY", srcLen, 0, firstTokenMs, totalMs, code, 0, "NONE", "null_body")
+                                return@withContext TextActionResult.Error("No text was returned. Tap Retry.")
+                            }
+
+                        source.use { okioSource ->
+                            val eventData = StringBuilder()
+                            while (true) {
+                                val line = okioSource.readUtf8Line() ?: break
+                                when {
+                                    line.startsWith("data:") -> {
+                                        val payload = line.removePrefix("data:").trim()
+                                        if (payload.isNotEmpty() && payload != "[DONE]") {
+                                            if (eventData.isNotEmpty()) eventData.append('\n')
+                                            eventData.append(payload)
+                                        }
                                     }
-                                }
-                                line.isEmpty() -> {
-                                    if (eventData.isNotEmpty()) {
-                                        val delta = parseStreamChunkText(eventData.toString())
-                                        eventData.setLength(0)
-                                        if (delta.isNotEmpty()) {
-                                            accumulated.append(delta)
-                                            val preview = cleanModelOutput(accumulated.toString())
-                                            if (preview.isNotEmpty()) {
-                                                onPartialText(preview)
-                                            }
+                                    line.isEmpty() -> {
+                                        if (eventData.isNotEmpty()) {
+                                            val chunkStr = eventData.toString()
+                                            eventData.setLength(0)
+                                            processChunk(chunkStr)
                                         }
                                     }
                                 }
                             }
-                        }
-                        // Handle a final data event without a trailing blank line.
-                        if (eventData.isNotEmpty()) {
-                            val delta = parseStreamChunkText(eventData.toString())
-                            if (delta.isNotEmpty()) {
-                                accumulated.append(delta)
+                            if (eventData.isNotEmpty()) {
+                                processChunk(eventData.toString())
                             }
                         }
                     }
                 }
 
+                val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
                 val finalClean = cleanModelOutput(accumulated.toString())
                 if (finalClean.isBlank()) {
-                    TextActionResult.Error("No text was returned. Tap Retry.")
+                    val reasonNote = if (latestFinishReason != "NONE") "blocked_$latestFinishReason" else "empty_stream"
+                    recordTelemetry(context, actionLabel, "EMPTY", srcLen, 0, firstTokenMs, totalMs, lastHttpCode, chunkCount, latestFinishReason, reasonNote)
+                    val userMsg = if (latestFinishReason == "SAFETY" || latestFinishReason == "RECITATION") {
+                        "Response could not be generated ($latestFinishReason). Tap Retry."
+                    } else {
+                        "No text was returned. Tap Retry."
+                    }
+                    TextActionResult.Error(userMsg)
                 } else {
+                    recordTelemetry(context, actionLabel, "OK", srcLen, finalClean.length, firstTokenMs, totalMs, lastHttpCode, chunkCount, latestFinishReason)
                     TextActionResult.Success(finalClean)
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (t: Throwable) {
-                val partialClean = cleanModelOutput(accumulated.toString())
-                if (partialClean.isNotBlank()) {
-                    Log.w(TAG, "Stream interrupted after partial text; returning received output")
-                    TextActionResult.Success(partialClean)
+                val errName = t.javaClass.simpleName
+                val hadPartial = accumulated.isNotEmpty()
+                Log.w(TAG, "Floating text stream interrupted ($errName, partialLen=${accumulated.length}); trying clean fallback")
+
+                // Attempt one clean non-streaming fallback so a momentary drop never yields a cut-off sentence.
+                val fallbackResult = runCatching {
+                    val syncUrl = ApiConfig.geminiGenerateContentUrl(MODEL)
+                    val (fbCode, fbBody) = executeHttp(syncUrl, apiKey, bodyJson)
+                    ApiUsageRepository.recordModulesCall(fbCode)
+                    if (fbCode in 200..299) {
+                        val fbFinish = parseStreamFinishReason(fbBody) ?: "STOP"
+                        val fbText = parseResponseText(fbBody)
+                        if (!fbText.isNullOrBlank()) Triple(fbCode, fbFinish, fbText) else null
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+
+                val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                if (fallbackResult != null) {
+                    val (fbCode, fbFinish, fbText) = fallbackResult
+                    onPartialText(fbText)
+                    recordTelemetry(
+                        context,
+                        actionLabel,
+                        "FALLBACK_OK",
+                        srcLen,
+                        fbText.length,
+                        firstTokenMs,
+                        totalMs,
+                        fbCode,
+                        chunkCount,
+                        fbFinish,
+                        "interrupted_${errName}_recovered"
+                    )
+                    TextActionResult.Success(fbText)
                 } else {
-                    Log.w(TAG, "Floating text streaming action failed: ${t.javaClass.simpleName}")
-                    TextActionResult.Error("Connection error. Check internet and tap Retry.")
+                    recordTelemetry(
+                        context,
+                        actionLabel,
+                        if (hadPartial) "STREAM_INTERRUPTED" else "NET_ERROR",
+                        srcLen,
+                        accumulated.length,
+                        firstTokenMs,
+                        totalMs,
+                        lastHttpCode,
+                        chunkCount,
+                        if (latestFinishReason == "NONE") "INTERRUPTED" else latestFinishReason,
+                        errName
+                    )
+                    val msg = if (hadPartial) {
+                        "Reply was interrupted mid-stream. Tap Retry."
+                    } else {
+                        "Connection error. Check internet and tap Retry."
+                    }
+                    TextActionResult.Error(msg)
                 }
             }
+        }
+    }
+
+    private fun httpErrorDetail(code: Int): String = when (code) {
+        401, 403 -> "Invalid Gemini API key. Check it in Rapcha Settings."
+        429 -> "Rate limit reached. Please try again in a moment."
+        else -> "Could not generate text (HTTP $code). Tap Retry."
+    }
+
+    private fun recordTelemetry(
+        context: Context,
+        actionType: String,
+        outcome: String,
+        sourceLen: Int,
+        resultLen: Int,
+        ttftMs: Long,
+        totalMs: Long,
+        httpCode: Int,
+        chunkCount: Int,
+        finishReason: String,
+        detail: String = ""
+    ) {
+        runCatching {
+            com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordTelescopeEvent(
+                context = context,
+                event = com.princeniithompson.rapcha.diagnostics.TelescopeTelemetryEvent(
+                    timestampMs = System.currentTimeMillis(),
+                    actionType = actionType,
+                    outcome = outcome,
+                    sourceLen = sourceLen,
+                    resultLen = resultLen,
+                    ttftMs = ttftMs,
+                    totalMs = totalMs,
+                    httpCode = httpCode,
+                    chunkCount = chunkCount,
+                    finishReason = finishReason,
+                    detail = detail
+                )
+            )
         }
     }
 

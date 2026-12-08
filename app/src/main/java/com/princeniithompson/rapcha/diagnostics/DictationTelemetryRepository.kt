@@ -87,6 +87,28 @@ data class GlowHeartbeatLogEntry(
     val firstReactionLatencyMs: Long = -1L
 )
 
+data class TelescopeTelemetryEvent(
+    val timestampMs: Long,
+    val actionType: String,
+    val outcome: String,
+    val sourceLen: Int,
+    val resultLen: Int,
+    val ttftMs: Long,
+    val totalMs: Long,
+    val httpCode: Int,
+    val chunkCount: Int,
+    val finishReason: String,
+    val detail: String = ""
+)
+
+data class OnboardingTelemetryEvent(
+    val timestampMs: Long,
+    val stage: String,
+    val outcome: String,
+    val elapsedMs: Long,
+    val detail: String = ""
+)
+
 data class DictationTelemetrySnapshot(
     val totalSessions: Int = 0,
     val liveOkCount: Int = 0,
@@ -100,11 +122,12 @@ data class DictationTelemetrySnapshot(
 )
 
 /**
- * Release-safe, privacy-safe "black box flight recorder" for Rapcha dictation sessions.
+ * Release-safe, privacy-safe "black box flight recorder" for Rapcha dictation, Telescope,
+ * and onboarding key-setup telemetry.
  *
  * Persists strictly technical telemetry (timings, socket state, RMS stats, reason codes,
- * HTTP status codes) into SharedPreferences so R8 release stripping never removes it.
- * Dictated transcript text is NEVER recorded here.
+ * HTTP status codes, character counts) into SharedPreferences so R8 release stripping never removes it.
+ * Dictated transcript text, highlighted messages, emails, and API keys are NEVER recorded here.
  */
 object DictationTelemetryRepository {
     private const val PREFS_NAME = "rapcha_dictation_telemetry_v1"
@@ -120,15 +143,21 @@ object DictationTelemetryRepository {
 
     private const val KEY_GLOW_STATES = "glow_states_ring_json"
     private const val KEY_GLOW_HEARTBEATS = "glow_heartbeats_ring_json"
+    private const val KEY_TELESCOPE_EVENTS = "telescope_events_ring_json"
+    private const val KEY_ONBOARDING_EVENTS = "onboarding_events_ring_json"
 
     const val MAX_EVENTS = 150
     private const val MAX_GLOW_STATES = 60
     private const val MAX_GLOW_HEARTBEATS = 60
+    const val MAX_TELESCOPE_EVENTS = 60
+    const val MAX_ONBOARDING_EVENTS = 40
 
     private val lock = Any()
     private var prefs: SharedPreferences? = null
     private val glowStateRing = ArrayDeque<GlowStateLogEntry>(MAX_GLOW_STATES)
     private val glowHeartbeatRing = ArrayDeque<GlowHeartbeatLogEntry>(MAX_GLOW_HEARTBEATS)
+    private val telescopeEventRing = ArrayDeque<TelescopeTelemetryEvent>(MAX_TELESCOPE_EVENTS)
+    private val onboardingEventRing = ArrayDeque<OnboardingTelemetryEvent>(MAX_ONBOARDING_EVENTS)
 
     private val _snapshot = MutableStateFlow(DictationTelemetrySnapshot())
     val snapshot: StateFlow<DictationTelemetrySnapshot> = _snapshot.asStateFlow()
@@ -222,6 +251,58 @@ object DictationTelemetryRepository {
         }
     }
 
+    fun recordTelescopeEvent(
+        context: Context?,
+        event: TelescopeTelemetryEvent
+    ) {
+        synchronized(lock) {
+            if (prefs == null && context != null) {
+                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                loadLocked()
+            }
+            telescopeEventRing.addFirst(event)
+            while (telescopeEventRing.size > MAX_TELESCOPE_EVENTS) {
+                telescopeEventRing.removeLast()
+            }
+            persistTelescopeEventsLocked()
+        }
+    }
+
+    fun recordOnboardingEvent(
+        context: Context?,
+        stage: String,
+        outcome: String,
+        elapsedMs: Long = 0L,
+        detail: String = "",
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        synchronized(lock) {
+            if (prefs == null && context != null) {
+                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                loadLocked()
+            }
+            onboardingEventRing.addFirst(
+                OnboardingTelemetryEvent(
+                    timestampMs = timestampMs,
+                    stage = stage,
+                    outcome = outcome,
+                    elapsedMs = elapsedMs.coerceAtLeast(0L),
+                    detail = detail.take(120)
+                )
+            )
+            while (onboardingEventRing.size > MAX_ONBOARDING_EVENTS) {
+                onboardingEventRing.removeLast()
+            }
+            persistOnboardingEventsLocked()
+        }
+    }
+
+    fun recentTelescopeEvents(): List<TelescopeTelemetryEvent> =
+        synchronized(lock) { telescopeEventRing.toList() }
+
+    fun recentOnboardingEvents(): List<OnboardingTelemetryEvent> =
+        synchronized(lock) { onboardingEventRing.toList() }
+
     fun clearAll(context: Context? = null) {
         synchronized(lock) {
             if (prefs == null && context != null) {
@@ -231,6 +312,8 @@ object DictationTelemetryRepository {
             _snapshot.value = empty
             glowStateRing.clear()
             glowHeartbeatRing.clear()
+            telescopeEventRing.clear()
+            onboardingEventRing.clear()
             prefs?.edit()?.clear()?.apply()
             context?.let { cleanupExportCache(it) }
         }
@@ -245,7 +328,7 @@ object DictationTelemetryRepository {
 
         return buildString {
             appendLine("=== RAPCHA DIAGNOSTIC REPORT ===")
-            appendLine("Privacy: Technical telemetry only. Zero dictated text is recorded.")
+            appendLine("Privacy: Technical telemetry only. Zero dictated text is recorded (no messages, emails, or keys).")
             appendLine("Exported: ${tsFormat.format(Date(nowMs))}")
             appendLine("App: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}, ${BuildConfig.BUILD_TYPE})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
@@ -362,6 +445,46 @@ object DictationTelemetryRepository {
                             span,
                             status
                         )
+                    )
+                }
+            }
+
+            val telescopeCopy = synchronized(lock) { telescopeEventRing.toList() }
+            appendLine()
+            appendLine("--- TELESCOPE (HIGHLIGHT & REPLY) TELEMETRY (NEWEST FIRST, MAX $MAX_TELESCOPE_EVENTS) ---")
+            if (telescopeCopy.isEmpty()) {
+                appendLine("No Telescope highlight/reply runs recorded yet.")
+            } else {
+                val okCount = telescopeCopy.count { it.outcome == "OK" || it.outcome == "FALLBACK_OK" }
+                val interruptedCount = telescopeCopy.count { it.outcome == "STREAM_INTERRUPTED" || it.outcome == "FALLBACK_OK" }
+                val errorCount = telescopeCopy.count { it.outcome != "OK" && it.outcome != "FALLBACK_OK" }
+                val ttftValues = telescopeCopy.filter { it.ttftMs > 0L }.map { it.ttftMs }.sorted()
+                val totalValues = telescopeCopy.filter { it.totalMs > 0L }.map { it.totalMs }.sorted()
+                appendLine(
+                    "Summary: total=${telescopeCopy.size} ok=$okCount stream_interrupted=$interruptedCount errors=$errorCount" +
+                        (if (ttftValues.isNotEmpty()) " | ttft_med=${median(ttftValues)}ms" else "") +
+                        (if (totalValues.isNotEmpty()) " | total_med=${median(totalValues)}ms" else "")
+                )
+                telescopeCopy.forEachIndexed { idx, t ->
+                    val detailPart = if (t.detail.isNotBlank()) " | detail=${t.detail}" else ""
+                    appendLine(
+                        "[${idx + 1}] ${tsFormat.format(Date(t.timestampMs))} | ${t.actionType} | ${t.outcome} | " +
+                            "srcLen=${t.sourceLen} outLen=${t.resultLen} | ttft=${t.ttftMs}ms total=${t.totalMs}ms | " +
+                            "http=${t.httpCode} chunks=${t.chunkCount} finish=${t.finishReason}$detailPart"
+                    )
+                }
+            }
+
+            val onboardingCopy = synchronized(lock) { onboardingEventRing.toList() }
+            appendLine()
+            appendLine("--- ONBOARDING & KEY SETUP TELEMETRY (NEWEST FIRST, MAX $MAX_ONBOARDING_EVENTS) ---")
+            if (onboardingCopy.isEmpty()) {
+                appendLine("No onboarding key setup events recorded yet.")
+            } else {
+                onboardingCopy.forEachIndexed { idx, o ->
+                    val detailPart = if (o.detail.isNotBlank()) " | detail=${o.detail}" else ""
+                    appendLine(
+                        "[${idx + 1}] ${tsFormat.format(Date(o.timestampMs))} | ${o.stage} | ${o.outcome} | elapsed=${o.elapsedMs}ms$detailPart"
                     )
                 }
             }
@@ -514,6 +637,58 @@ object DictationTelemetryRepository {
             }
         }
 
+        telescopeEventRing.clear()
+        val rawTelescope = sp.getString(KEY_TELESCOPE_EVENTS, null)
+        if (!rawTelescope.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(rawTelescope)
+                for (i in 0 until minOf(arr.length(), MAX_TELESCOPE_EVENTS)) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val action = o.optString("action", "")
+                    if (action.isNotEmpty()) {
+                        telescopeEventRing.addLast(
+                            TelescopeTelemetryEvent(
+                                timestampMs = o.optLong("ts", 0L),
+                                actionType = action,
+                                outcome = o.optString("outcome", "UNKNOWN"),
+                                sourceLen = o.optInt("srcLen", 0),
+                                resultLen = o.optInt("outLen", 0),
+                                ttftMs = o.optLong("ttftMs", -1L),
+                                totalMs = o.optLong("totalMs", 0L),
+                                httpCode = o.optInt("http", 0),
+                                chunkCount = o.optInt("chunks", 0),
+                                finishReason = o.optString("finish", "NONE"),
+                                detail = o.optString("detail", "")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        onboardingEventRing.clear()
+        val rawOnboarding = sp.getString(KEY_ONBOARDING_EVENTS, null)
+        if (!rawOnboarding.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(rawOnboarding)
+                for (i in 0 until minOf(arr.length(), MAX_ONBOARDING_EVENTS)) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val stage = o.optString("stage", "")
+                    if (stage.isNotEmpty()) {
+                        onboardingEventRing.addLast(
+                            OnboardingTelemetryEvent(
+                                timestampMs = o.optLong("ts", 0L),
+                                stage = stage,
+                                outcome = o.optString("outcome", "INFO"),
+                                elapsedMs = o.optLong("elapsedMs", 0L),
+                                detail = o.optString("detail", "")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
         _snapshot.value = DictationTelemetrySnapshot(
             totalSessions = sp.getInt(KEY_TOTAL, 0),
             liveOkCount = sp.getInt(KEY_LIVE_OK, 0),
@@ -565,6 +740,46 @@ object DictationTelemetryRepository {
             )
         }
         sp.edit().putString(KEY_GLOW_HEARTBEATS, arr.toString()).apply()
+    }
+
+    private fun persistTelescopeEventsLocked() {
+        val sp = prefs ?: return
+        val arr = JSONArray()
+        telescopeEventRing.take(MAX_TELESCOPE_EVENTS).forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                    put("ts", t.timestampMs)
+                    put("action", t.actionType)
+                    put("outcome", t.outcome)
+                    put("srcLen", t.sourceLen)
+                    put("outLen", t.resultLen)
+                    put("ttftMs", t.ttftMs)
+                    put("totalMs", t.totalMs)
+                    put("http", t.httpCode)
+                    put("chunks", t.chunkCount)
+                    put("finish", t.finishReason)
+                    put("detail", t.detail)
+                }
+            )
+        }
+        sp.edit().putString(KEY_TELESCOPE_EVENTS, arr.toString()).apply()
+    }
+
+    private fun persistOnboardingEventsLocked() {
+        val sp = prefs ?: return
+        val arr = JSONArray()
+        onboardingEventRing.take(MAX_ONBOARDING_EVENTS).forEach { o ->
+            arr.put(
+                JSONObject().apply {
+                    put("ts", o.timestampMs)
+                    put("stage", o.stage)
+                    put("outcome", o.outcome)
+                    put("elapsedMs", o.elapsedMs)
+                    put("detail", o.detail)
+                }
+            )
+        }
+        sp.edit().putString(KEY_ONBOARDING_EVENTS, arr.toString()).apply()
     }
 
     private fun persistAndEmitLocked(snapshot: DictationTelemetrySnapshot) {

@@ -140,6 +140,8 @@ fun OnboardingScreen(
     val savedEmail by viewModel.signedInGoogleEmail.collectAsState()
     val isApiKeyVerified by viewModel.isApiKeyVerified.collectAsState()
     val apiKeyErrorReason by viewModel.apiKeyErrorReason.collectAsState()
+    val isVerifyingApiKey by viewModel.isVerifyingApiKey.collectAsState()
+    val apiKeyVerifyError by viewModel.apiKeyVerifyError.collectAsState()
     val hasVerifiedWorkingKey = viewModel.hasProvisionedPersonalKey() &&
         isApiKeyVerified &&
         apiKeyErrorReason.isBlank()
@@ -313,7 +315,7 @@ fun OnboardingScreen(
                     val isActivatingKey =
                         provisioningState.status == ProvisioningStatus.PROVISIONING_BACKGROUND ||
                             provisioningState.status == ProvisioningStatus.SIGNING_IN ||
-                            (viewModel.hasProvisionedPersonalKey() && !isApiKeyVerified && apiKeyErrorReason.isBlank())
+                            isVerifyingApiKey
 
                     Box(
                         modifier = Modifier
@@ -390,26 +392,41 @@ fun OnboardingScreen(
 
                                 OnboardingStage.NOTIFICATION_PERMISSION,
                                 OnboardingStage.ALL_SET -> {
+                                    val completeAndEnterApp = {
+                                        com.princeniithompson.rapcha.service.FloatingBubbleManager.isOnboardingActive = false
+                                        viewModel.completeOnboarding()
+                                        if (hasOverlayPermission) {
+                                            viewModel.setBubbleEnabled(true)
+                                        }
+                                        onFinishOnboarding()
+                                    }
                                     OnboardingNotificationScreen(
                                         isApiKeyReady = hasVerifiedWorkingKey,
                                         isActivatingKey = isActivatingKey,
-                                        statusMessage = apiKeyErrorReason.ifBlank { provisioningState.statusDetail },
+                                        statusMessage = apiKeyErrorReason
+                                            .ifBlank { apiKeyVerifyError }
+                                            .ifBlank { provisioningState.statusDetail },
                                         onRetryKeySetup = {
                                             if (viewModel.hasProvisionedPersonalKey() && !isApiKeyVerified) {
-                                                viewModel.verifyCurrentApiKeyIfNeeded()
+                                                viewModel.verifyCurrentApiKeyIfNeeded(force = true)
                                             } else if (!automationEngine.resumeSilentProvisioningIfPossible()) {
                                                 automationEngine.createOrReuseWebView(forceRecovery = true)
                                                 automationEngine.startGoogleSignIn(savedEmail)
                                             }
                                         },
-                                        onFinish = {
-                                            com.princeniithompson.rapcha.service.FloatingBubbleManager.isOnboardingActive = false
-                                            viewModel.completeOnboarding()
-                                            if (hasOverlayPermission) {
-                                                viewModel.setBubbleEnabled(true)
-                                            }
-                                            onFinishOnboarding()
-                                        }
+                                        onOpenGoogleBrowser = {
+                                            automationEngine.openGooglePageForUser(savedEmail)
+                                        },
+                                        onContinueAnyway = {
+                                            com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordOnboardingEvent(
+                                                context = context,
+                                                stage = "USER_CONTINUE_ANYWAY",
+                                                outcome = "INFO",
+                                                detail = "status=${provisioningState.status.name} hasKey=${viewModel.hasProvisionedPersonalKey()}"
+                                            )
+                                            completeAndEnterApp()
+                                        },
+                                        onFinish = completeAndEnterApp
                                     )
                                 }
 

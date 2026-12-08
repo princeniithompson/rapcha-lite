@@ -170,8 +170,12 @@ object ReplyPersonaGeminiClient {
         intent: ReplyIntent,
         onPartialText: (String) -> Unit
     ): PersonaStreamResult {
+        val startedMs = System.currentTimeMillis()
+        val actionLabel = "PERSONA_${intent.name}"
+        val srcLen = incomingMessage.length
         val apiKey = ApiConfig.resolveApiKey(context)
         if (ApiConfig.isPlaceholder(apiKey)) {
+            recordPersonaTelemetry(context, actionLabel, "NO_KEY", srcLen, 0, -1L, 0L, 0, 0, "NONE", "missing_key")
             return PersonaStreamResult.Error("Gemini API key is required. Set it in Rapcha Settings.")
         }
 
@@ -183,16 +187,25 @@ object ReplyPersonaGeminiClient {
             return withContext(Dispatchers.IO) {
                 try {
                     val (code, resp) = executeHttp(url, apiKey, bodyJson, STREAM_TIMEOUT_SECONDS)
+                    val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
                     ApiUsageRepository.recordModulesCall(code)
                     if (code !in 200..299) {
+                        recordPersonaTelemetry(context, actionLabel, "HTTP_ERROR", srcLen, 0, -1L, totalMs, code, 0, "NONE", "http_$code")
                         return@withContext PersonaStreamResult.Error(httpErrorMessage(code))
                     }
+                    val finish = FloatingTextActionsClient.parseStreamFinishReason(resp) ?: "NONE"
                     val text = FloatingTextActionsClient.parseResponseText(resp)
-                        ?: return@withContext PersonaStreamResult.Error("No reply returned. Tap Retry.")
+                        ?: run {
+                            recordPersonaTelemetry(context, actionLabel, "EMPTY", srcLen, 0, -1L, totalMs, code, 1, finish, "empty_body")
+                            return@withContext PersonaStreamResult.Error("No reply returned. Tap Retry.")
+                        }
                     val tokens = parsePromptTokenCount(resp)
                     onPartialText(text)
+                    recordPersonaTelemetry(context, actionLabel, "OK", srcLen, text.length, totalMs, totalMs, code, 1, finish, "sync")
                     PersonaStreamResult.Success(text = text, promptTokenCount = tokens)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                    recordPersonaTelemetry(context, actionLabel, "NET_ERROR", srcLen, 0, -1L, totalMs, 0, 0, "NONE", t.javaClass.simpleName)
                     PersonaStreamResult.Error("Connection error. Check internet and tap Retry.")
                 }
             }
@@ -202,6 +215,10 @@ object ReplyPersonaGeminiClient {
         return withContext(Dispatchers.IO) {
             val accumulated = StringBuilder()
             var latestPromptTokens: Int? = null
+            var firstTokenMs = -1L
+            var chunkCount = 0
+            var latestFinishReason = "NONE"
+            var lastHttpCode = 0
             try {
                 val client = ApiConfig.createOkHttpClient()
                     .newBuilder()
@@ -218,12 +235,19 @@ object ReplyPersonaGeminiClient {
 
                 client.newCall(req).execute().use { resp ->
                     val code = resp.code
+                    lastHttpCode = code
                     ApiUsageRepository.recordModulesCall(code)
                     if (code !in 200..299) {
+                        val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                        recordPersonaTelemetry(context, actionLabel, "HTTP_ERROR", srcLen, 0, firstTokenMs, totalMs, code, chunkCount, latestFinishReason, "http_$code")
                         return@withContext PersonaStreamResult.Error(httpErrorMessage(code))
                     }
                     val source = resp.body?.source()
-                        ?: return@withContext PersonaStreamResult.Error("No reply returned. Tap Retry.")
+                        ?: run {
+                            val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                            recordPersonaTelemetry(context, actionLabel, "EMPTY", srcLen, 0, firstTokenMs, totalMs, code, 0, "NONE", "null_body")
+                            return@withContext PersonaStreamResult.Error("No reply returned. Tap Retry.")
+                        }
 
                     source.use { okioSource ->
                         val eventData = StringBuilder()
@@ -242,8 +266,13 @@ object ReplyPersonaGeminiClient {
                                         val chunkStr = eventData.toString()
                                         eventData.setLength(0)
                                         parsePromptTokenCount(chunkStr)?.let { latestPromptTokens = it }
+                                        FloatingTextActionsClient.parseStreamFinishReason(chunkStr)?.let { latestFinishReason = it }
                                         val delta = FloatingTextActionsClient.parseStreamChunkText(chunkStr)
                                         if (delta.isNotEmpty()) {
+                                            chunkCount++
+                                            if (firstTokenMs < 0L) {
+                                                firstTokenMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                                            }
                                             accumulated.append(delta)
                                             val preview = cleanPersonaReplyOutput(accumulated.toString(), persona.userSpeakerName)
                                             if (preview.isNotEmpty()) {
@@ -257,27 +286,122 @@ object ReplyPersonaGeminiClient {
                         if (eventData.isNotEmpty()) {
                             val chunkStr = eventData.toString()
                             parsePromptTokenCount(chunkStr)?.let { latestPromptTokens = it }
+                            FloatingTextActionsClient.parseStreamFinishReason(chunkStr)?.let { latestFinishReason = it }
                             val delta = FloatingTextActionsClient.parseStreamChunkText(chunkStr)
-                            if (delta.isNotEmpty()) accumulated.append(delta)
+                            if (delta.isNotEmpty()) {
+                                chunkCount++
+                                accumulated.append(delta)
+                            }
                         }
                     }
                 }
 
+                val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
                 val finalClean = cleanPersonaReplyOutput(accumulated.toString(), persona.userSpeakerName)
                 if (finalClean.isBlank()) {
+                    recordPersonaTelemetry(context, actionLabel, "EMPTY", srcLen, 0, firstTokenMs, totalMs, lastHttpCode, chunkCount, latestFinishReason, "empty_stream")
                     PersonaStreamResult.Error("No reply returned. Tap Retry.")
                 } else {
+                    recordPersonaTelemetry(context, actionLabel, "OK", srcLen, finalClean.length, firstTokenMs, totalMs, lastHttpCode, chunkCount, latestFinishReason)
                     PersonaStreamResult.Success(text = finalClean, promptTokenCount = latestPromptTokens)
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (t: Throwable) {
-                val partialClean = cleanPersonaReplyOutput(accumulated.toString(), persona.userSpeakerName)
-                if (partialClean.isNotBlank()) {
-                    PersonaStreamResult.Success(text = partialClean, promptTokenCount = latestPromptTokens)
+                val errName = t.javaClass.simpleName
+                val hadPartial = accumulated.isNotEmpty()
+                Log.w(TAG, "Persona streaming interrupted ($errName, partialLen=${accumulated.length}); trying clean fallback")
+
+                // Retry once via non-streaming generateContent so a brief drop never displays a cut-off reply.
+                val fallback = runCatching {
+                    val syncUrl = ApiConfig.geminiGenerateContentUrl(MODEL)
+                    val (fbCode, fbBody) = executeHttp(syncUrl, apiKey, bodyJson, STREAM_TIMEOUT_SECONDS)
+                    ApiUsageRepository.recordModulesCall(fbCode)
+                    if (fbCode in 200..299) {
+                        val fbFinish = FloatingTextActionsClient.parseStreamFinishReason(fbBody) ?: "STOP"
+                        val rawText = FloatingTextActionsClient.parseResponseText(fbBody)
+                        val cleaned = rawText?.let { cleanPersonaReplyOutput(it, persona.userSpeakerName) }
+                        val tokens = parsePromptTokenCount(fbBody) ?: latestPromptTokens
+                        if (!cleaned.isNullOrBlank()) Pair(Triple(fbCode, fbFinish, cleaned), tokens) else null
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+
+                val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+                if (fallback != null) {
+                    val (meta, tokens) = fallback
+                    val (fbCode, fbFinish, fbText) = meta
+                    onPartialText(fbText)
+                    recordPersonaTelemetry(
+                        context,
+                        actionLabel,
+                        "FALLBACK_OK",
+                        srcLen,
+                        fbText.length,
+                        firstTokenMs,
+                        totalMs,
+                        fbCode,
+                        chunkCount,
+                        fbFinish,
+                        "interrupted_${errName}_recovered"
+                    )
+                    PersonaStreamResult.Success(text = fbText, promptTokenCount = tokens)
                 } else {
-                    Log.w(TAG, "Persona streaming failed: ${t.javaClass.simpleName}")
-                    PersonaStreamResult.Error("Connection error. Check internet and tap Retry.")
+                    recordPersonaTelemetry(
+                        context,
+                        actionLabel,
+                        if (hadPartial) "STREAM_INTERRUPTED" else "NET_ERROR",
+                        srcLen,
+                        accumulated.length,
+                        firstTokenMs,
+                        totalMs,
+                        lastHttpCode,
+                        chunkCount,
+                        if (latestFinishReason == "NONE") "INTERRUPTED" else latestFinishReason,
+                        errName
+                    )
+                    val msg = if (hadPartial) {
+                        "Reply was interrupted mid-stream. Tap Retry."
+                    } else {
+                        "Connection error. Check internet and tap Retry."
+                    }
+                    PersonaStreamResult.Error(msg)
                 }
             }
+        }
+    }
+
+    private fun recordPersonaTelemetry(
+        context: Context,
+        actionType: String,
+        outcome: String,
+        sourceLen: Int,
+        resultLen: Int,
+        ttftMs: Long,
+        totalMs: Long,
+        httpCode: Int,
+        chunkCount: Int,
+        finishReason: String,
+        detail: String = ""
+    ) {
+        runCatching {
+            com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordTelescopeEvent(
+                context = context,
+                event = com.princeniithompson.rapcha.diagnostics.TelescopeTelemetryEvent(
+                    timestampMs = System.currentTimeMillis(),
+                    actionType = actionType,
+                    outcome = outcome,
+                    sourceLen = sourceLen,
+                    resultLen = resultLen,
+                    ttftMs = ttftMs,
+                    totalMs = totalMs,
+                    httpCode = httpCode,
+                    chunkCount = chunkCount,
+                    finishReason = finishReason,
+                    detail = detail
+                )
+            )
         }
     }
 

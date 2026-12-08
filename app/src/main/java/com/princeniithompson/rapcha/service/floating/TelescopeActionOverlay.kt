@@ -1807,7 +1807,10 @@ private fun TelescopeResultCard(
         color = pillFill,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
-        border = BorderStroke(1.dp, pillBorder),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isLoading) accentChipFill.copy(alpha = 0.42f) else pillBorder
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 220.dp)
@@ -1817,6 +1820,7 @@ private fun TelescopeResultCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .telescopeAmbientLoadingGlow(active = isLoading, accentColor = accentChipFill)
                 .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp)
         ) {
             // Subtle drag-handle pill on the suggestion card header as well
@@ -1873,7 +1877,7 @@ private fun TelescopeResultCard(
 
             when {
                 isLoading && resultText.isNullOrEmpty() -> {
-                    TelescopeGeneratingStarRow()
+                    TelescopeSkeletonLoader(palette = palette)
                 }
                 errorMessage != null -> {
                     Text(
@@ -1905,20 +1909,22 @@ private fun TelescopeResultCard(
                             textScrollState.scrollTo(textScrollState.maxValue)
                         }
                     }
-                    val displayText = if (isLoading) "$resultText \u258D" else resultText
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(max = 112.dp)
+                            .heightIn(max = 116.dp)
                             .verticalScroll(textScrollState)
                     ) {
                         Text(
-                            text = displayText,
+                            text = resultText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = textColor,
                             modifier = Modifier.testTag("telescope_result_text")
                         )
+                        if (isLoading) {
+                            TelescopeStreamingTailSkeleton(palette = palette)
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
@@ -1960,12 +1966,7 @@ private fun TelescopeResultCard(
                             }
                         }
                         if (isLoading) {
-                            Text(
-                                text = "Streaming...",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = accentChipFill,
-                                modifier = Modifier.padding(end = 4.dp)
-                            )
+                            TelescopeShimmerActionPill(palette = palette)
                         } else {
                             Button(
                                 onClick = { onInsert(resultText) },
@@ -1989,80 +1990,6 @@ private fun TelescopeResultCard(
                     }
                 }
             }
-        }
-    }
-}
-
-/**
- * Animated sparkle star shown strictly while waiting for the first streamed token from Gemini.
- * Unmounts cleanly (stopping all GPU transforms) the instant streaming begins.
- */
-@Composable
-private fun TelescopeGeneratingStarRow() {
-    val elapsedMs = rememberWallClockElapsedMs(active = true)
-
-    var dotCount by remember { mutableIntStateOf(1) }
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            delay(360L)
-            dotCount = (dotCount % 3) + 1
-        }
-    }
-    val dots = ".".repeat(dotCount)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 14.dp)
-            .testTag("telescope_result_loading"),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .graphicsLayer {
-                    val haloWave = wallClockReverseFraction(elapsedMs(), 820L, FastOutSlowInEasing)
-                    val hScale = wallClockLerp(0.90f, 1.10f, haloWave)
-                    scaleX = hScale
-                    scaleY = hScale
-                    alpha = wallClockLerp(0.62f, 1f, haloWave)
-                }
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Filled.AutoAwesome,
-                contentDescription = "Generating",
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier
-                    .size(19.dp)
-                    .graphicsLayer {
-                        val ms = elapsedMs()
-                        val sScale = wallClockLerp(
-                            0.82f,
-                            1.18f,
-                            wallClockReverseFraction(ms, 720L, FastOutSlowInEasing)
-                        )
-                        scaleX = sScale
-                        scaleY = sScale
-                        rotationZ = wallClockRestartFraction(ms, 2_600L) * 360f
-                    }
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column {
-            Text(
-                text = "Generating$dots",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = "Please wait, your text is coming",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

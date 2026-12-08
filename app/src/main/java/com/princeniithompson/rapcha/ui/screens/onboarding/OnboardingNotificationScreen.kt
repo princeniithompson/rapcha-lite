@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Notifications
@@ -31,7 +33,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +58,7 @@ import com.princeniithompson.rapcha.ui.theme.OnboardingBorderStroke
 import com.princeniithompson.rapcha.ui.theme.OnboardingCreamBackground
 import com.princeniithompson.rapcha.ui.theme.OnboardingInkBlack
 import com.princeniithompson.rapcha.ui.theme.OnboardingMutedText
+import kotlinx.coroutines.delay
 
 /**
  * Screens 12 & 13: Notification prompt ("Don't speak into the void") and final completion ("You're all set!").
@@ -65,15 +70,58 @@ fun OnboardingNotificationScreen(
     isApiKeyReady: Boolean = true,
     isActivatingKey: Boolean = false,
     statusMessage: String = "",
-    onRetryKeySetup: () -> Unit = {}
+    onRetryKeySetup: () -> Unit = {},
+    onOpenGoogleBrowser: (() -> Unit)? = null,
+    onContinueAnyway: (() -> Unit)? = null,
+    activationTimeoutMs: Long = 22_000L
 ) {
     var showAllSet by remember { mutableStateOf(false) }
     var waitingForKeyToFinish by remember { mutableStateOf(false) }
+    var sawActivatingWhileWaiting by remember { mutableStateOf(false) }
+    var timedOutWaiting by remember { mutableStateOf(false) }
 
     LaunchedEffect(waitingForKeyToFinish, isApiKeyReady) {
         if (waitingForKeyToFinish && isApiKeyReady) {
             waitingForKeyToFinish = false
+            sawActivatingWhileWaiting = false
+            timedOutWaiting = false
             onFinish()
+        }
+    }
+
+    // Clear stuck waiting state if key activation finishes without succeeding (e.g. failed or network error)
+    LaunchedEffect(waitingForKeyToFinish, isActivatingKey, isApiKeyReady) {
+        if (!waitingForKeyToFinish || isApiKeyReady) {
+            sawActivatingWhileWaiting = false
+            return@LaunchedEffect
+        }
+        if (isActivatingKey) {
+            sawActivatingWhileWaiting = true
+        } else if (sawActivatingWhileWaiting) {
+            // Activation just transitioned true -> false without becoming ready: reveal real error & Retry!
+            waitingForKeyToFinish = false
+            sawActivatingWhileWaiting = false
+        } else {
+            // Give onRetryKeySetup() a short grace window to kick off async work; if nothing started, stop spinning.
+            delay(1_200L)
+            if (!isActivatingKey && !isApiKeyReady) {
+                waitingForKeyToFinish = false
+            }
+        }
+    }
+
+    // Hard UI watchdog so no device (e.g. slow WebView or new Google prompt) can spin forever on "You're all set!"
+    LaunchedEffect(showAllSet, isApiKeyReady, isActivatingKey, waitingForKeyToFinish) {
+        if (!showAllSet || isApiKeyReady) {
+            timedOutWaiting = false
+            return@LaunchedEffect
+        }
+        if (isActivatingKey || waitingForKeyToFinish) {
+            delay(activationTimeoutMs.coerceAtLeast(1_000L))
+            if (!isApiKeyReady) {
+                waitingForKeyToFinish = false
+                timedOutWaiting = true
+            }
         }
     }
 
@@ -190,14 +238,17 @@ fun OnboardingNotificationScreen(
                 }
             }
         } else {
-            // Final Screen: "You're all set!" (Matching 08:21 in video)
+            val activelySpinning = !isApiKeyReady && !timedOutWaiting && (isActivatingKey || waitingForKeyToFinish)
+            val showRecoveryOptions = !isApiKeyReady && (!activelySpinning || timedOutWaiting)
+
+            // Final Screen: "You're all set!"
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 28.dp),
+                    .padding(bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(modifier = Modifier.height(32.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
                 Text(
                     text = "You're all set!",
@@ -207,7 +258,7 @@ fun OnboardingNotificationScreen(
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = "Here's what to expect...",
@@ -217,7 +268,7 @@ fun OnboardingNotificationScreen(
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(20.dp))
 
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -229,30 +280,31 @@ fun OnboardingNotificationScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(24.dp),
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
                             text = "1. You won't see the Lifesaver Bubble right away.",
-                            fontSize = 16.sp,
+                            fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = OnboardingInkBlack
                         )
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = "2. Tap it when any text box is open to dictate with Gemini voice.",
-                            fontSize = 16.sp,
+                            fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = OnboardingInkBlack
                         )
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = "3. Press and hold it over any message to Reply, Translate, or fix Grammar.",
-                            fontSize = 16.sp,
+                            fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = OnboardingInkBlack
                         )
-                        Spacer(modifier = Modifier.height(24.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center
@@ -260,12 +312,12 @@ fun OnboardingNotificationScreen(
                             Image(
                                 painter = painterResource(id = R.drawable.ic_lifebuoy_ring),
                                 contentDescription = "Ready Lifesaver",
-                                modifier = Modifier.size(76.dp)
+                                modifier = Modifier.size(64.dp)
                             )
                         }
 
                         if (!isApiKeyReady) {
-                            Spacer(modifier = Modifier.height(20.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -273,7 +325,7 @@ fun OnboardingNotificationScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
-                                if (isActivatingKey || waitingForKeyToFinish) {
+                                if (activelySpinning) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
@@ -283,14 +335,17 @@ fun OnboardingNotificationScreen(
                                 }
                                 Text(
                                     text = when {
-                                        isActivatingKey || waitingForKeyToFinish ->
+                                        activelySpinning ->
                                             "Activating your Rapcha 30frst voice key..."
                                         statusMessage.isNotBlank() -> statusMessage
+                                        timedOutWaiting ->
+                                            "Taking longer than expected. Open Google Page to finish, retry, or continue to the app."
                                         else -> "Tap below to finish activating your voice key."
                                     },
-                                    fontSize = 14.sp,
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 19.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = OnboardingInkBlack,
+                                    color = if (activelySpinning) OnboardingInkBlack else Color(0xFFB3261E),
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -298,13 +353,14 @@ fun OnboardingNotificationScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 Button(
                     onClick = {
                         if (isApiKeyReady) {
                             onFinish()
                         } else {
+                            timedOutWaiting = false
                             waitingForKeyToFinish = true
                             onRetryKeySetup()
                         }
@@ -322,10 +378,63 @@ fun OnboardingNotificationScreen(
                 ) {
                     val buttonText = when {
                         isApiKeyReady -> "Finish"
-                        isActivatingKey || waitingForKeyToFinish -> "Activating Voice Key..."
+                        activelySpinning -> "Activating Voice Key..."
+                        timedOutWaiting || statusMessage.isNotBlank() -> "Retry Voice Key"
                         else -> "Activate Voice Key & Finish"
                     }
-                    Text(buttonText, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text(
+                        buttonText,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+
+                if (showRecoveryOptions && (onOpenGoogleBrowser != null || onContinueAnyway != null)) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onOpenGoogleBrowser != null) {
+                            OutlinedButton(
+                                onClick = onOpenGoogleBrowser,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.2.dp, OnboardingBorderStroke),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_onboarding_open_google")
+                            ) {
+                                Text(
+                                    text = "Open Google Page",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = OnboardingInkBlack,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        if (onContinueAnyway != null) {
+                            TextButton(
+                                onClick = onContinueAnyway,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_onboarding_continue_anyway")
+                            ) {
+                                Text(
+                                    text = "Continue to App",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = OnboardingMutedText,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
