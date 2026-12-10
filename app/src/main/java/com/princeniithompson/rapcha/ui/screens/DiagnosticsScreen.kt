@@ -4,7 +4,10 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
@@ -43,12 +47,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import com.princeniithompson.rapcha.audio.AudioSourcePreference
 import com.princeniithompson.rapcha.diagnostics.DictationSessionOutcome
 import com.princeniithompson.rapcha.diagnostics.DictationTelemetryEvent
 import com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository
@@ -92,6 +100,11 @@ fun DiagnosticsScreen(
 
     val snapshot by DictationTelemetryRepository.snapshot.collectAsState()
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    var forceVoiceRecognition by rememberSaveable {
+        mutableStateOf(AudioSourcePreference.isForceVoiceRecognitionEnabled(context))
+    }
+    var debugTitleTapCount by rememberSaveable { mutableIntStateOf(0) }
+    var showHiddenDebugControls by rememberSaveable { mutableStateOf(forceVoiceRecognition) }
 
     val saveDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
@@ -165,12 +178,41 @@ fun DiagnosticsScreen(
                     tint = MaterialTheme.colorScheme.onBackground
                 )
             }
+            val titleInteraction = remember { MutableInteractionSource() }
             Text(
                 text = "Diagnostics",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.semantics { heading() }
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = titleInteraction,
+                        indication = null
+                    ) {
+                        if (showHiddenDebugControls) {
+                            if (!forceVoiceRecognition) {
+                                showHiddenDebugControls = false
+                                debugTitleTapCount = 0
+                            }
+                        } else {
+                            debugTitleTapCount += 1
+                            val remaining = 7 - debugTitleTapCount
+                            if (remaining <= 0) {
+                                showHiddenDebugControls = true
+                                debugTitleTapCount = 0
+                                Toast.makeText(context, "Audio debug unlocked", Toast.LENGTH_SHORT).show()
+                            } else if (remaining <= 3) {
+                                Toast.makeText(
+                                    context,
+                                    "$remaining more tap${if (remaining == 1) "" else "s"} for Audio debug",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .semantics { heading() }
+                    .testTag("diagnostics_title_header")
             )
         }
 
@@ -423,6 +465,70 @@ fun DiagnosticsScreen(
                             }
                             DiagnosticEventRow(event = event)
                         }
+                    }
+                }
+            }
+
+            // 5. Hidden Audio Debug Toggle (unlocked via 7 taps on "Diagnostics" title, or while active)
+            AnimatedVisibility(visible = showHiddenDebugControls || forceVoiceRecognition) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = elevatedCardSurfaceColor(),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = elevatedCardBorder(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diagnostics_hidden_audio_debug_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = if (forceVoiceRecognition) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Force VOICE_RECOGNITION",
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (forceVoiceRecognition) {
+                                    "Active: src=VR (debug A/B override)"
+                                } else {
+                                    "Default: src=MIC (toggle on for A/B test)"
+                                },
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = forceVoiceRecognition,
+                            onCheckedChange = { enabled ->
+                                forceVoiceRecognition = enabled
+                                AudioSourcePreference.setForceVoiceRecognitionEnabled(context, enabled)
+                                Toast.makeText(
+                                    context,
+                                    if (enabled) "AudioSource forced to VOICE_RECOGNITION (src=VR)" else "AudioSource reset to MIC (src=MIC)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.testTag("diagnostics_force_vr_switch")
+                        )
                     }
                 }
             }

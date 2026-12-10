@@ -18,28 +18,21 @@ import androidx.compose.runtime.withFrameNanos
  * these helpers stay smooth for Rapcha's functional voice and overlay feedback while
  * pacing low-power devices to ~30fps and doing zero work when inactive or in static previews.
  */
-private const val LOW_POWER_FRAME_STEP_NANOS = 33_333_333L // ~30fps
-
 @Composable
 internal fun rememberWallClockElapsedMs(
     active: Boolean,
-    lowPower: Boolean = false
+    @Suppress("UNUSED_PARAMETER") lowPower: Boolean = false
 ): () -> Long {
     val elapsedMsState = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(active, lowPower) {
+    LaunchedEffect(active) {
         if (!active) {
             elapsedMsState.longValue = 0L
             return@LaunchedEffect
         }
         val startNanos = withFrameNanos { it }
-        var lastPublishNanos = startNanos
         elapsedMsState.longValue = 0L
         while (true) {
             val frameNanos = withFrameNanos { it }
-            if (lowPower && (frameNanos - lastPublishNanos) < LOW_POWER_FRAME_STEP_NANOS) {
-                continue
-            }
-            lastPublishNanos = frameNanos
             elapsedMsState.longValue = ((frameNanos - startNanos) / 1_000_000L).coerceAtLeast(0L)
         }
     }

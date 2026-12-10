@@ -1,6 +1,7 @@
 package com.princeniithompson.rapcha.audio
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -47,11 +48,34 @@ sealed class AudioRecorderState {
  * - [stopAndJoin] can keep reading a short tail and then flushes the last partial
  *   packet, so the last word before Complete is not cut.
  */
+/**
+ * Hidden debug preference for A/B testing AudioSource.VOICE_RECOGNITION vs MIC.
+ * Default stays false (MIC first).
+ */
+object AudioSourcePreference {
+    private const val PREFS_NAME = "voxstream_settings"
+    private const val KEY_FORCE_VOICE_RECOGNITION = "debug_force_voice_recognition"
+
+    fun isForceVoiceRecognitionEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_FORCE_VOICE_RECOGNITION, false)
+
+    fun setForceVoiceRecognitionEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_FORCE_VOICE_RECOGNITION, enabled)
+            .apply()
+    }
+}
+
 class AudioRecorder(
     private val onChunkReady: (ByteArray) -> Unit,
     private val onAmplitudeChanged: (Float) -> Unit,
     private val onError: (String) -> Unit,
-    private val onSpeechBandDbChanged: (Float) -> Unit = {}
+    private val onSpeechBandDbChanged: (Float) -> Unit = {},
+    private val forceVoiceRecognitionProvider: () -> Boolean = { false }
 ) {
     companion object {
         const val TAG = "AudioRecorder"
@@ -87,6 +111,10 @@ class AudioRecorder(
     @Volatile
     private var activeSourceName: String = "MIC"
 
+    /** Short diagnostic label for the AudioSource used in the current/last session ("MIC" or "VR"). */
+    val activeSourceTag: String
+        get() = if (activeSourceName == "VOICE_RECOGNITION") "VR" else "MIC"
+
     @Volatile private var audioRecord: AudioRecord? = null
     @Volatile private var thread: Thread? = null
     @Volatile private var finished: CompletableDeferred<Unit>? = null
@@ -111,6 +139,7 @@ class AudioRecorder(
             isRecording.set(true)
         }
         val generation = captureGeneration.incrementAndGet()
+        activeSourceName = if (forceVoiceRecognitionProvider()) "VOICE_RECOGNITION" else "MIC"
         _state.value = AudioRecorderState.Starting
         drainDeadlineMs = 0L
         hardStop = false
@@ -229,9 +258,8 @@ class AudioRecorder(
      */
     @SuppressLint("MissingPermission")
     private fun openStartedRecorder(bufferSize: Int, generation: Long): AudioRecord? {
-        val plan = ArrayList<Pair<Int, String>>()
-        repeat(MIC_OPEN_ATTEMPTS) { plan.add(MediaRecorder.AudioSource.MIC to "MIC") }
-        plan.add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
+        val forceVr = forceVoiceRecognitionProvider()
+        val plan = buildSourcePlan(forceVr)
         var lastProblem = "unknown"
         for ((index, attempt) in plan.withIndex()) {
             if (captureGeneration.get() != generation || !isRecording.get() || hardStop) return null
@@ -255,6 +283,7 @@ class AudioRecorder(
                     continue
                 }
                 activeSourceName = attempt.second
+                Log.i(TAG, "Opened AudioRecord with source=${attempt.second} (forceVR=$forceVr)")
                 return candidate
             } catch (se: SecurityException) {
                 lastProblem = "${attempt.second}:SecurityException"
@@ -267,6 +296,22 @@ class AudioRecorder(
         }
         Log.e(TAG, "Microphone could not be opened: $lastProblem")
         return null
+    }
+
+    internal fun buildSourcePlan(forceVoiceRecognition: Boolean): List<Pair<Int, String>> {
+        val plan = ArrayList<Pair<Int, String>>(MIC_OPEN_ATTEMPTS + 1)
+        if (forceVoiceRecognition) {
+            repeat(MIC_OPEN_ATTEMPTS) {
+                plan.add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
+            }
+            plan.add(MediaRecorder.AudioSource.MIC to "MIC")
+        } else {
+            repeat(MIC_OPEN_ATTEMPTS) {
+                plan.add(MediaRecorder.AudioSource.MIC to "MIC")
+            }
+            plan.add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
+        }
+        return plan
     }
 
     /**

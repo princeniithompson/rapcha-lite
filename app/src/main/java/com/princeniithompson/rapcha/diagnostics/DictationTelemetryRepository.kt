@@ -20,7 +20,8 @@ enum class DictationSessionOutcome(val shortLabel: String) {
     BATCH_FALLBACK("Offline"),
     EMERGENCY_INTERIM("Interim"),
     SILENT_SKIPPED("Silent"),
-    EMPTY_RESULT("Empty")
+    EMPTY_RESULT("Empty"),
+    CANCELLED("Cancelled")
 }
 
 enum class DictationFallbackReason(val shortLabel: String) {
@@ -34,7 +35,13 @@ enum class DictationFallbackReason(val shortLabel: String) {
     LIVE_SILENCE_GATE_DROPPED("Silence gate mismatch"),
     LIVE_EMPTY_SERVER_RESPONSE("Empty live response"),
     NETWORK_OFFLINE_AT_COMPLETE("No internet"),
-    NO_SPEECH_IN_BACKUP("Silent / no speech")
+    NO_SPEECH_IN_BACKUP("Silent / no speech"),
+    CANCELLED_BY_USER("Cancelled by user"),
+    CANCELLED_MIC_ERROR("Aborted: mic error"),
+    CANCELLED_CONNECT_ERROR("Aborted: connect/session error"),
+    CANCELLED_SERVICE_STOPPED("Abandoned: service stopped"),
+    CANCELLED_TASK_REMOVED("Abandoned: app swiped away"),
+    CANCELLED_ABANDONED("Cancelled / abandoned")
 }
 
 data class DictationTelemetryEvent(
@@ -62,7 +69,10 @@ data class DictationTelemetryEvent(
     val wsQueueAtEndBytes: Long = 0L,
     val wsQueueAtDoneBytes: Long = 0L,
     val lastInterimAgeMs: Long = -1L,
-    val postEndFrames: String = "none"
+    val postEndFrames: String = "none",
+    val boostedRmsMean: Int = 0,
+    val boostedRmsMax: Int = 0,
+    val audioSource: String = "MIC"
 )
 
 data class GlowStateLogEntry(
@@ -84,7 +94,8 @@ data class GlowHeartbeatLogEntry(
     val frozen: Boolean,
     val levelDb: Float = -96f,
     val timeSinceStartSec: Float = 0f,
-    val firstReactionLatencyMs: Long = -1L
+    val firstReactionLatencyMs: Long = -1L,
+    val fpsMode: String = ""
 )
 
 data class TelescopeTelemetryEvent(
@@ -116,6 +127,7 @@ data class DictationTelemetrySnapshot(
     val emergencyInterimCount: Int = 0,
     val silentSkippedCount: Int = 0,
     val emptyResultCount: Int = 0,
+    val cancelledCount: Int = 0,
     val reasonCounts: Map<DictationFallbackReason, Int> = emptyMap(),
     val recentEvents: List<DictationTelemetryEvent> = emptyList(),
     val lastUpdatedMs: Long = 0L
@@ -137,6 +149,7 @@ object DictationTelemetryRepository {
     private const val KEY_EMERGENCY_INTERIM = "emergency_interim_count"
     private const val KEY_SILENT_SKIPPED = "silent_skipped_count"
     private const val KEY_EMPTY_RESULT = "empty_result_count"
+    private const val KEY_CANCELLED = "cancelled_count"
     private const val KEY_REASON_COUNTS = "reason_counts_json"
     private const val KEY_EVENTS = "events_ring_json"
     private const val KEY_LAST_UPDATED = "last_updated_ms"
@@ -199,6 +212,7 @@ object DictationTelemetryRepository {
                 emergencyInterimCount = current.emergencyInterimCount + if (event.outcome == DictationSessionOutcome.EMERGENCY_INTERIM) 1 else 0,
                 silentSkippedCount = current.silentSkippedCount + if (event.outcome == DictationSessionOutcome.SILENT_SKIPPED) 1 else 0,
                 emptyResultCount = current.emptyResultCount + if (event.outcome == DictationSessionOutcome.EMPTY_RESULT) 1 else 0,
+                cancelledCount = current.cancelledCount + if (event.outcome == DictationSessionOutcome.CANCELLED) 1 else 0,
                 reasonCounts = updatedReasons,
                 recentEvents = updatedEvents,
                 lastUpdatedMs = event.timestampMs
@@ -332,6 +346,8 @@ object DictationTelemetryRepository {
             appendLine("Exported: ${tsFormat.format(Date(nowMs))}")
             appendLine("App: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}, ${BuildConfig.BUILD_TYPE})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+            val forceVr = com.princeniithompson.rapcha.audio.AudioSourcePreference.isForceVoiceRecognitionEnabled(context)
+            appendLine("Audio source preference: ${if (forceVr) "VOICE_RECOGNITION (forced)" else "MIC (default)"}")
             appendLine(
                 "Quota snapshot: Offline=${usage.offlineUsed}/${if (usage.offlineUnlimited) "Unlimited" else usage.offlineLimit} " +
                     "| Modules=${usage.modulesUsed}/${if (usage.modulesUnlimited) "Unlimited" else usage.modulesLimit} " +
@@ -346,7 +362,8 @@ object DictationTelemetryRepository {
             appendLine("Emergency interim: ${snap.emergencyInterimCount}")
             appendLine("Silent skipped: ${snap.silentSkippedCount}")
             appendLine("Empty result: ${snap.emptyResultCount}")
-            val nonSilent = (snap.totalSessions - snap.silentSkippedCount).coerceAtLeast(0)
+            appendLine("Cancelled / abandoned: ${snap.cancelledCount}")
+            val nonSilent = (snap.totalSessions - snap.silentSkippedCount - snap.cancelledCount).coerceAtLeast(0)
             if (nonSilent > 0) {
                 val fallbackPct = (snap.batchFallbackCount * 100.0) / nonSilent
                 appendLine(String.format(Locale.US, "Offline fallback rate (non-silent): %.1f%% (%d/%d)", fallbackPct, snap.batchFallbackCount, nonSilent))
@@ -388,11 +405,12 @@ object DictationTelemetryRepository {
             } else {
                 snap.recentEvents.forEachIndexed { idx, e ->
                     val mode = if (e.smartMode) "SMART" else "RAW"
+                    val srcLabel = e.audioSource.ifBlank { "MIC" }
                     appendLine(
                         "[${idx + 1}] ${tsFormat.format(Date(e.timestampMs))} | ${e.outcome.name} | ${e.reason.name} | " +
-                            "audio=${e.audioSec}s mode=$mode net=${e.networkType} sock=${e.socketState} reconn=${e.wsReconnects} preview=${if (e.hadPreview) 1 else 0} | " +
+                            "audio=${e.audioSec}s mode=$mode src=$srcLabel net=${e.networkType} sock=${e.socketState} reconn=${e.wsReconnects} preview=${if (e.hadPreview) 1 else 0} | " +
                             "tail=${e.tailMs}ms live=${e.liveMs}ms(budget=${e.liveTimeoutBudgetMs}ms) enc=${e.encodeMs}ms batch=${e.batchMs}ms total=${e.totalMs}ms | " +
-                            "rms=${e.rmsMean}/${e.rmsMax} | ws_q=${e.wsQueueAtEndBytes}->${e.wsQueueAtDoneBytes}B interim_age=${e.lastInterimAgeMs}ms post_end=${e.postEndFrames} | " +
+                            "rms=${e.rmsMean}/${e.rmsMax} boost_rms=${e.boostedRmsMean}/${e.boostedRmsMax} | ws_q=${e.wsQueueAtEndBytes}->${e.wsQueueAtDoneBytes}B interim_age=${e.lastInterimAgeMs}ms post_end=${e.postEndFrames} | " +
                             "batch_http=${e.batchHttpCode}(try=${e.batchAttempts}) mime=${e.batchMime} bytes=${e.batchBytes}"
                     )
                 }
@@ -427,10 +445,11 @@ object DictationTelemetryRepository {
                     val status = if (hb.frozen) "FROZEN" else "OK"
                     val span = (hb.maxH5s - hb.minH5s).coerceAtLeast(0f)
                     val latencyStr = if (hb.firstReactionLatencyMs >= 0L) "${hb.firstReactionLatencyMs}ms" else "pending"
+                    val fpsSegment = if (hb.fpsMode.isNotBlank()) " | fps=${hb.fpsMode}" else ""
                     appendLine(
                         String.format(
                             Locale.US,
-                            "[%d] %s | t=%.1fs | state=%s | level=%.1fdB | floor=%.1fdB | energy=%.3f | firstReact=%s | frames=%d | h5s=[%.3f..%.3f] (span=%.3f) | %s",
+                            "[%d] %s | t=%.1fs | state=%s | level=%.1fdB | floor=%.1fdB | energy=%.3f | firstReact=%s | frames=%d%s | h5s=[%.3f..%.3f] (span=%.3f) | %s",
                             idx + 1,
                             hbTs.format(Date(hb.timestampMs)),
                             hb.timeSinceStartSec,
@@ -440,6 +459,7 @@ object DictationTelemetryRepository {
                             hb.energy,
                             latencyStr,
                             hb.frameCount,
+                            fpsSegment,
                             hb.minH5s,
                             hb.maxH5s,
                             span,
@@ -578,7 +598,10 @@ object DictationTelemetryRepository {
                             wsQueueAtEndBytes = o.optLong("wsQEnd", 0L),
                             wsQueueAtDoneBytes = o.optLong("wsQDone", 0L),
                             lastInterimAgeMs = o.optLong("interimAgeMs", -1L),
-                            postEndFrames = o.optString("postEnd", "none")
+                            postEndFrames = o.optString("postEnd", "none"),
+                            boostedRmsMean = o.optInt("boostRmsMean", 0),
+                            boostedRmsMax = o.optInt("boostRmsMax", 0),
+                            audioSource = o.optString("src", "MIC")
                         )
                     )
                 }
@@ -629,7 +652,8 @@ object DictationTelemetryRepository {
                                 frozen = o.optBoolean("frozen", false),
                                 levelDb = o.optDouble("lvlDb", -96.0).toFloat(),
                                 timeSinceStartSec = o.optDouble("tStart", 0.0).toFloat(),
-                                firstReactionLatencyMs = o.optLong("firstReactMs", -1L)
+                                firstReactionLatencyMs = o.optLong("firstReactMs", -1L),
+                                fpsMode = o.optString("fps", "")
                             )
                         )
                     }
@@ -696,6 +720,7 @@ object DictationTelemetryRepository {
             emergencyInterimCount = sp.getInt(KEY_EMERGENCY_INTERIM, 0),
             silentSkippedCount = sp.getInt(KEY_SILENT_SKIPPED, 0),
             emptyResultCount = sp.getInt(KEY_EMPTY_RESULT, 0),
+            cancelledCount = sp.getInt(KEY_CANCELLED, 0),
             reasonCounts = reasonCounts,
             recentEvents = events,
             lastUpdatedMs = sp.getLong(KEY_LAST_UPDATED, 0L)
@@ -736,6 +761,7 @@ object DictationTelemetryRepository {
                     put("lvlDb", hb.levelDb.toDouble())
                     put("tStart", hb.timeSinceStartSec.toDouble())
                     put("firstReactMs", hb.firstReactionLatencyMs)
+                    put("fps", hb.fpsMode)
                 }
             )
         }
@@ -817,6 +843,9 @@ object DictationTelemetryRepository {
                     put("wsQDone", e.wsQueueAtDoneBytes)
                     put("interimAgeMs", e.lastInterimAgeMs)
                     put("postEnd", e.postEndFrames)
+                    put("boostRmsMean", e.boostedRmsMean)
+                    put("boostRmsMax", e.boostedRmsMax)
+                    put("src", e.audioSource)
                 }
             )
         }
@@ -828,6 +857,7 @@ object DictationTelemetryRepository {
             .putInt(KEY_EMERGENCY_INTERIM, snapshot.emergencyInterimCount)
             .putInt(KEY_SILENT_SKIPPED, snapshot.silentSkippedCount)
             .putInt(KEY_EMPTY_RESULT, snapshot.emptyResultCount)
+            .putInt(KEY_CANCELLED, snapshot.cancelledCount)
             .putString(KEY_REASON_COUNTS, reasonObj.toString())
             .putString(KEY_EVENTS, eventsArr.toString())
             .putLong(KEY_LAST_UPDATED, snapshot.lastUpdatedMs)

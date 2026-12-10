@@ -83,6 +83,7 @@ class SessionAudioBackup(private val context: Context) {
     }
 
     private val lock = Any()
+    private val speechGain = SpeechGain()
     private var pcmFile: File? = null
     private var outputStream: FileOutputStream? = null
 
@@ -91,11 +92,13 @@ class SessionAudioBackup(private val context: Context) {
 
     private var rmsSum: Double = 0.0
     private var rmsMaxValue: Double = 0.0
+    private var boostedRmsSum: Double = 0.0
+    private var boostedRmsMaxValue: Double = 0.0
     private var rmsSamples: Int = 0
 
     /**
      * Aligned with [TranscriptAcceptance.isNearSilent] so near-silent audio intentionally dropped
-     * by Live never triggers a wasted non-live batch fallback call.
+     * by Live never triggers a wasted non-live batch fallback call. Evaluated on raw unboosted PCM.
      */
     val hasSpeech: Boolean
         get() = synchronized(lock) {
@@ -112,8 +115,15 @@ class SessionAudioBackup(private val context: Context) {
     val rmsMax: Double
         get() = synchronized(lock) { if (rmsSamples == 0) 0.0 else rmsMaxValue }
 
+    val boostedRmsMean: Double
+        get() = synchronized(lock) { if (rmsSamples == 0) 0.0 else boostedRmsSum / rmsSamples }
+
+    val boostedRmsMax: Double
+        get() = synchronized(lock) { if (rmsSamples == 0) 0.0 else boostedRmsMaxValue }
+
     fun startNewSession() {
         synchronized(lock) {
+            speechGain.reset()
             closeAndDeleteLocked()
             sweepOrphanedFiles()
             openFreshFileLocked()
@@ -133,15 +143,26 @@ class SessionAudioBackup(private val context: Context) {
 
     fun append(pcmChunk: ByteArray) {
         if (pcmChunk.isEmpty()) return
-        val rms = InterimPreviewMonitor.pcm16leRms(pcmChunk)
+        val rawRms = InterimPreviewMonitor.pcm16leRms(pcmChunk)
         synchronized(lock) {
             if (bytesWritten + pcmChunk.size > MAX_BACKUP_PCM_BYTES) return
             val stream = outputStream ?: return
             try {
-                stream.write(pcmChunk)
-                bytesWritten += pcmChunk.size
-                rmsSum += rms
-                if (rms > rmsMaxValue) rmsMaxValue = rms
+                // Apply the exact same SpeechGain boost as Live to the backup copy written to disk
+                // (feeds both speculative pre-encode and direct AAC/WAV batch fallback) without
+                // mutating the raw caller buffer used for Glow metering and raw RMS diagnostics.
+                val boostedChunk = speechGain.process(pcmChunk, adapt = true)
+                val boostedRms = if (boostedChunk === pcmChunk) {
+                    rawRms
+                } else {
+                    InterimPreviewMonitor.pcm16leRms(boostedChunk)
+                }
+                stream.write(boostedChunk)
+                bytesWritten += boostedChunk.size
+                rmsSum += rawRms
+                if (rawRms > rmsMaxValue) rmsMaxValue = rawRms
+                boostedRmsSum += boostedRms
+                if (boostedRms > boostedRmsMaxValue) boostedRmsMaxValue = boostedRms
                 rmsSamples += 1
             } catch (e: Throwable) {
                 Log.w(TAG, "Failed writing session backup chunk: ${e.message}")
@@ -152,8 +173,12 @@ class SessionAudioBackup(private val context: Context) {
     /**
      * Flushes the recorded PCM and returns a compact M4A/AAC payload (or WAV fallback) ready
      * for single-POST transcription with `gemini-3.5-transcribe`.
+     *
+     * Supports cooperative cancellation via [isCancelled] so speculative background encoding
+     * started on Done aborts cleanly and deletes its temp M4A if Live settles first.
      */
-    fun exportForFallback(): ExportedAudio? {
+    fun exportForFallback(isCancelled: () -> Boolean = { false }): ExportedAudio? {
+        if (isCancelled()) return null
         val snapshotFile: File
         val capturedBytes: Long
         val heardSpeech: Boolean
@@ -173,17 +198,19 @@ class SessionAudioBackup(private val context: Context) {
             )
         }
 
-        if (!heardSpeech || capturedBytes < MIN_FALLBACK_PCM_BYTES || !snapshotFile.exists()) {
+        if (isCancelled() || !heardSpeech || capturedBytes < MIN_FALLBACK_PCM_BYTES || !snapshotFile.exists()) {
             return null
         }
 
         val durationMs = capturedBytes / BYTES_PER_MS
         val m4aFile = File(context.cacheDir, "${FILE_PREFIX}${fileSeq.incrementAndGet()}.m4a")
         try {
-            val encoded = encodePcmToM4a(snapshotFile, m4aFile, AAC_BITRATE_BPS) ||
-                encodePcmToM4a(snapshotFile, m4aFile, AAC_FALLBACK_BITRATE_BPS)
+            val encoded = encodePcmToM4a(snapshotFile, m4aFile, AAC_BITRATE_BPS, isCancelled) ||
+                (!isCancelled() && encodePcmToM4a(snapshotFile, m4aFile, AAC_FALLBACK_BITRATE_BPS, isCancelled))
+            if (isCancelled()) return null
             if (encoded && m4aFile.exists() && m4aFile.length() > 128L) {
                 val encodedBytes = m4aFile.readBytes()
+                if (isCancelled()) return null
                 if (encodedBytes.isNotEmpty() && encodedBytes.size < capturedBytes) {
                     Log.i(
                         TAG,
@@ -203,9 +230,11 @@ class SessionAudioBackup(private val context: Context) {
             runCatching { if (m4aFile.exists()) m4aFile.delete() }
         }
 
+        if (isCancelled() || !snapshotFile.exists()) return null
+
         return try {
             val rawPcm = snapshotFile.readBytes()
-            if (rawPcm.size < MIN_FALLBACK_PCM_BYTES) return null
+            if (isCancelled() || rawPcm.size < MIN_FALLBACK_PCM_BYTES) return null
             val wav = wrapPcmAsWav(rawPcm)
             Log.i(TAG, "Prepared WAV fallback audio: ${wav.size / 1024}KB (${durationMs}ms)")
             ExportedAudio(
@@ -230,6 +259,8 @@ class SessionAudioBackup(private val context: Context) {
         bytesWritten = 0L
         rmsSum = 0.0
         rmsMaxValue = 0.0
+        boostedRmsSum = 0.0
+        boostedRmsMaxValue = 0.0
         rmsSamples = 0
         try {
             val dir = context.cacheDir
@@ -259,6 +290,8 @@ class SessionAudioBackup(private val context: Context) {
         bytesWritten = 0L
         rmsSum = 0.0
         rmsMaxValue = 0.0
+        boostedRmsSum = 0.0
+        boostedRmsMaxValue = 0.0
         rmsSamples = 0
     }
 
@@ -278,7 +311,13 @@ class SessionAudioBackup(private val context: Context) {
      * Encodes raw 16 kHz / 16-bit / mono PCM into a standard MPEG-4 AAC (.m4a) file using
      * Android's built-in MediaCodec + MediaMuxer (zero external native libraries).
      */
-    private fun encodePcmToM4a(pcmSource: File, m4aDest: File, bitrateBps: Int): Boolean {
+    private fun encodePcmToM4a(
+        pcmSource: File,
+        m4aDest: File,
+        bitrateBps: Int,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
+        if (isCancelled()) return false
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
@@ -313,6 +352,7 @@ class SessionAudioBackup(private val context: Context) {
 
             FileInputStream(pcmSource).use { fis ->
                 while (!outputDone) {
+                    if (isCancelled()) return false
                     var fedInput = false
                     if (!inputDone) {
                         val inIdx = codec.dequeueInputBuffer(0L)

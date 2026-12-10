@@ -11,6 +11,7 @@ import android.os.Build
 import android.util.Log
 import android.view.Choreographer
 import android.view.View
+import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import com.princeniithompson.rapcha.diagnostics.GlowHeartbeatLogEntry
 import kotlin.math.abs
@@ -23,7 +24,6 @@ private const val RENDERER_TAG = "PixelGlowRenderer"
 private const val SQRT2 = 1.4142135f
 private const val FIELD_BMP_W = 96
 private const val FIELD_BMP_H = 32
-private const val LOW_POWER_FRAME_INTERVAL_NANOS = 32_000_000L // ~30fps pacing on low-end / low-RAM devices
 
 /**
  * Pure `android.R.color.system_accent1_*` tones read fresh from the live application context
@@ -546,6 +546,7 @@ internal class PixelGlowRenderCache {
 internal class PixelGlowSurfaceView(context: Context) : View(context) {
     private val cache = PixelGlowRenderCache()
     private val diagnosticsTracker = GlowHeightSpanTracker()
+    private val frameRateController = AdaptiveGlowFrameRateController()
     private val clipPath = Path()
     private val clipRect = RectF()
 
@@ -563,8 +564,34 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
     private var onHeartbeat: ((GlowHeartbeatLogEntry) -> Unit)? = null
 
     private var frameCallbackPosted: Boolean = false
-    private var lastFrameNanos: Long = 0L
+    private var lastVsyncNanos: Long = 0L
+    private var lastDrawnFrameNanos: Long = 0L
     private var frameCount: Long = 0L
+
+    private fun resolveDisplayRefreshRateHz(): Float {
+        val viewRate = try {
+            display?.refreshRate ?: 0f
+        } catch (_: Throwable) {
+            0f
+        }
+        if (viewRate.isFinite() && viewRate >= 24f) return viewRate
+        val wmRate = try {
+            @Suppress("DEPRECATION")
+            (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.refreshRate ?: 0f
+        } catch (_: Throwable) {
+            0f
+        }
+        return if (wmRate.isFinite() && wmRate >= 24f) wmRate else 60f
+    }
+
+    private fun resetFrameRateGovernor() {
+        frameRateController.reset(
+            nativeRefreshHzFloat = resolveDisplayRefreshRateHz(),
+            lowPower = lowPower
+        )
+        lastVsyncNanos = 0L
+        lastDrawnFrameNanos = 0L
+    }
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -574,18 +601,31 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
             // Re-post immediately for the next vsync frame so the animation loop never stalls
             postNextFrame()
 
-            if (lastFrameNanos == 0L) {
-                lastFrameNanos = frameTimeNanos
+            if (lastVsyncNanos == 0L) {
+                lastVsyncNanos = frameTimeNanos
+                lastDrawnFrameNanos = frameTimeNanos
                 invalidate()
                 return
             }
 
-            val elapsedNanos = frameTimeNanos - lastFrameNanos
-            val minIntervalNanos = if (lowPower) LOW_POWER_FRAME_INTERVAL_NANOS else 0L
-            if (elapsedNanos < minIntervalNanos) return
+            val vsyncDeltaNanos = frameTimeNanos - lastVsyncNanos
+            if (vsyncDeltaNanos <= 0L) return
+            lastVsyncNanos = frameTimeNanos
 
-            val dtSec = (elapsedNanos / 1_000_000_000f).coerceIn(0f, 1f / 30f)
-            lastFrameNanos = frameTimeNanos
+            val wasCapped = frameRateController.isCappedTo60
+            val shouldDraw = frameRateController.onVsyncTick(vsyncDeltaNanos)
+            if (!wasCapped && frameRateController.isCappedTo60) {
+                Log.i(
+                    RENDERER_TAG,
+                    "Glow stepped down from ${frameRateController.nativeRefreshHz}Hz to 60fps cap " +
+                        "(late=${frameRateController.lateFrames}/${frameRateController.measuredFrames})"
+                )
+            }
+            if (!shouldDraw) return
+
+            val drawElapsedNanos = (frameTimeNanos - lastDrawnFrameNanos).coerceAtLeast(1L)
+            val dtSec = (drawElapsedNanos / 1_000_000_000f).coerceIn(0f, 1f / 30f)
+            lastDrawnFrameNanos = frameTimeNanos
 
             val eng = engine ?: return
             val micActive = isRecording && !isPendingFinalizing
@@ -619,7 +659,8 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
                 frameCount = frameCount,
                 levelDb = eng.latestLevelDb,
                 timeSinceStartSec = eng.timeSinceSessionStartSec,
-                firstReactionLatencyMs = eng.firstReactionLatencyMs
+                firstReactionLatencyMs = eng.firstReactionLatencyMs,
+                fpsMode = frameRateController.fpsDiagnosticLabel
             )
             if (heartbeat != null) {
                 onHeartbeat?.invoke(heartbeat)
@@ -658,7 +699,7 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
         this.onHeartbeat = onHeartbeat
 
         if (shouldAnimate && !wasAnimating) {
-            lastFrameNanos = 0L
+            resetFrameRateGovernor()
             diagnosticsTracker.reset()
             if (isAttachedToWindow) {
                 postNextFrame()
@@ -674,7 +715,7 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        lastFrameNanos = 0L
+        resetFrameRateGovernor()
         if (shouldAnimate) {
             postNextFrame()
         }

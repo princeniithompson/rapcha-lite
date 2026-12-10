@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.princeniithompson.rapcha.audio.AudioRecorder
+import com.princeniithompson.rapcha.audio.AudioSourcePreference
 import com.princeniithompson.rapcha.audio.SessionAudioBackup
 import com.princeniithompson.rapcha.data.ConnectionState
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
@@ -29,14 +30,18 @@ import com.princeniithompson.rapcha.websocket.InterimPreviewMonitor
 import com.princeniithompson.rapcha.websocket.TranscriptSeam
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -95,6 +100,7 @@ class FloatingDictationSessionManager(
     private var stopJob: Job? = null
 
     private val activeSessionId = AtomicLong(0L)
+    private val telemetryRecordedForSession = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var activeCallerScope: CoroutineScope? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -171,7 +177,8 @@ class FloatingDictationSessionManager(
                     stopSession(cleanupScope, "microphone_error")
                 }
             }
-        }
+        },
+        forceVoiceRecognitionProvider = { AudioSourcePreference.isForceVoiceRecognitionEnabled(context) }
     )
 
     /** Adapts the Live client to the sender's sink interface. */
@@ -204,6 +211,7 @@ class FloatingDictationSessionManager(
         sessionClock = DictationSessionClock()
         finishAtNextPause = false
         sessionStartedAtElapsed = SystemClock.elapsedRealtime()
+        telemetryRecordedForSession.set(false)
         durationSeconds = 0
         activeApiKey = apiKey
         activeSmartMode = smartMode
@@ -343,6 +351,40 @@ class FloatingDictationSessionManager(
     /** Cancel path: drop the mic and the socket without waiting for a transcript. */
     fun stopSession(scope: CoroutineScope, endedReason: String = "completed") {
         if (!isRecording && webSocketClient == null && wakeLock == null && sessionJob == null) return
+        val wsSnapshot = webSocketClient
+        val startedAtSnapshot = sessionStartedAtElapsed
+        val hadPreviewSnapshot = (wsSnapshot?.hasReceivedLivePreview == true) || interimTranscript.isNotBlank()
+        val socketStateSnapshot = wsSnapshot?.currentSocketStateLabel ?: "null"
+        val reconnectsSnapshot = wsSnapshot?.totalReconnectAttemptsInSession ?: 0
+        val rmsMeanSnapshot = audioBackup.rmsMean.toInt()
+        val rmsMaxSnapshot = audioBackup.rmsMax.toInt()
+        val boostedRmsMeanSnapshot = audioBackup.boostedRmsMean.toInt()
+        val boostedRmsMaxSnapshot = audioBackup.boostedRmsMax.toInt()
+        val audioSourceSnapshot = audioRecorder.activeSourceTag
+        val networkTypeSnapshot = currentNetworkTypeLabel()
+        refreshDurationFromClock()
+        val audioSecSnapshot = durationSeconds
+
+        if (startedAtSnapshot > 0L &&
+            endedReason != "completed" &&
+            !endedReason.startsWith("sandbox") &&
+            telemetryRecordedForSession.compareAndSet(false, true)
+        ) {
+            recordCancelledOrSkippedTelemetry(
+                endedReason = endedReason,
+                audioSec = audioSecSnapshot,
+                hadPreview = hadPreviewSnapshot,
+                socketState = socketStateSnapshot,
+                wsReconnects = reconnectsSnapshot,
+                rmsMean = rmsMeanSnapshot,
+                rmsMax = rmsMaxSnapshot,
+                boostedRmsMean = boostedRmsMeanSnapshot,
+                boostedRmsMax = boostedRmsMaxSnapshot,
+                audioSource = audioSourceSnapshot,
+                networkType = networkTypeSnapshot
+            )
+        }
+
         activeSessionId.incrementAndGet()
         isRecording = false
         activeCallerScope = null
@@ -374,6 +416,67 @@ class FloatingDictationSessionManager(
                 }
             }
         }
+    }
+
+    private fun recordCancelledOrSkippedTelemetry(
+        endedReason: String,
+        audioSec: Int,
+        hadPreview: Boolean,
+        socketState: String,
+        wsReconnects: Int,
+        rmsMean: Int,
+        rmsMax: Int,
+        boostedRmsMean: Int,
+        boostedRmsMax: Int,
+        audioSource: String,
+        networkType: String
+    ) {
+        val (outcome, reason) = when (endedReason) {
+            "silent_complete" -> DictationSessionOutcome.SILENT_SKIPPED to DictationFallbackReason.NO_SPEECH_IN_BACKUP
+            "user_cancelled" -> DictationSessionOutcome.CANCELLED to DictationFallbackReason.CANCELLED_BY_USER
+            "microphone_error", "microphone_foreground_denied" ->
+                DictationSessionOutcome.CANCELLED to DictationFallbackReason.CANCELLED_MIC_ERROR
+            "connect_exception", "error" ->
+                DictationSessionOutcome.CANCELLED to DictationFallbackReason.CANCELLED_CONNECT_ERROR
+            "service_destroyed" ->
+                DictationSessionOutcome.CANCELLED to DictationFallbackReason.CANCELLED_SERVICE_STOPPED
+            "task_removed" ->
+                DictationSessionOutcome.CANCELLED to DictationFallbackReason.CANCELLED_TASK_REMOVED
+            else -> DictationSessionOutcome.CANCELLED to DictationFallbackReason.CANCELLED_ABANDONED
+        }
+        DictationTelemetryRepository.recordSession(
+            context = context,
+            event = DictationTelemetryEvent(
+                timestampMs = System.currentTimeMillis(),
+                outcome = outcome,
+                reason = reason,
+                audioSec = audioSec,
+                smartMode = activeSmartMode,
+                tailMs = 0L,
+                liveMs = 0L,
+                liveTimeoutBudgetMs = 0L,
+                encodeMs = 0L,
+                batchMs = 0L,
+                totalMs = 0L,
+                hadPreview = hadPreview,
+                socketState = socketState,
+                wsReconnects = wsReconnects,
+                rmsMean = rmsMean,
+                rmsMax = rmsMax,
+                batchMime = "none",
+                batchBytes = 0,
+                batchHttpCode = 0,
+                batchAttempts = 0,
+                networkType = networkType,
+                wsQueueAtEndBytes = 0L,
+                wsQueueAtDoneBytes = 0L,
+                lastInterimAgeMs = -1L,
+                postEndFrames = endedReason,
+                boostedRmsMean = boostedRmsMean,
+                boostedRmsMax = boostedRmsMax,
+                audioSource = audioSource
+            )
+        )
     }
 
     /**
@@ -411,10 +514,16 @@ class FloatingDictationSessionManager(
         val committedBeforeFinish = finalizedTranscript.toString().trim()
         val interimSnapshot = interimTranscript.trim()
 
+        val preEncodeCancelFlag = AtomicBoolean(false)
+        var preEncodeDeferred: Deferred<SessionAudioBackup.ExportedAudio?>? = null
+
         return try {
             val backupHasSpeech = audioBackup.hasSpeech
             val backupRmsMean = audioBackup.rmsMean.toInt()
             val backupRmsMax = audioBackup.rmsMax.toInt()
+            val backupBoostedRmsMean = audioBackup.boostedRmsMean.toInt()
+            val backupBoostedRmsMax = audioBackup.boostedRmsMax.toInt()
+            val audioSourceAtComplete = audioRecorder.activeSourceTag
             val networkUp = isNetworkAvailableNow()
             val networkType = currentNetworkTypeLabel()
             val socketStateAtComplete = ws?.currentSocketStateLabel ?: "null"
@@ -427,6 +536,20 @@ class FloatingDictationSessionManager(
             var liveTimeoutBudgetMs = 0L
             val liveEligible = ws != null && ws.isLiveStreamHealthyForFinalize && networkUp &&
                 (backupHasSpeech || hadPreviewAtComplete || committedBeforeFinish.isNotEmpty())
+
+            com.princeniithompson.rapcha.data.ApiUsageRepository.refreshIfDayRolledOver()
+            val offlineQuotaExhaustedInitially =
+                com.princeniithompson.rapcha.data.ApiUsageRepository.usage.value.offlineRateLimited
+            val shouldSpeculativelyEncode = backupHasSpeech && networkUp &&
+                !(offlineQuotaExhaustedInitially && hadPreviewAtComplete)
+            if (shouldSpeculativelyEncode) {
+                // Start AAC encoding immediately on Done while waiting for Live.
+                // If Live succeeds, we cancel & discard it; if fallback is needed, the file is ready.
+                preEncodeDeferred = CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
+                    audioBackup.exportForFallback(isCancelled = { preEncodeCancelFlag.get() })
+                }
+            }
+
             if (liveEligible) {
                 withContext(Dispatchers.IO) { sender.flush(LiveSink(ws)) }
                 hadPreviewAtComplete = ws.hasReceivedLivePreview || interimSnapshot.isNotEmpty()
@@ -438,13 +561,20 @@ class FloatingDictationSessionManager(
                     lastInterimAgeMs = ws.currentLastInterimAgeMs()
                 )
                 liveTimeoutBudgetMs = finalTimeout
-                liveText = ws.endActivityAndAwaitFinal(timeoutMs = finalTimeout).trim()
+                liveText = ws.endActivityAndAwaitFinal(
+                    timeoutMs = finalTimeout,
+                    hasLocalBackup = backupHasSpeech
+                ).trim()
                 liveHealthy = !ws.endpointTimedOut && ws.finalSettledFromServer && liveText.isNotEmpty()
             } else if (ws != null && backupHasSpeech) {
                 Log.i(
                     TAG,
                     "Skipping Live finalize wait (healthy=${ws.isLiveStreamHealthyForFinalize}, networkUp=$networkUp); jumping directly to batch fallback"
                 )
+            }
+            if (liveHealthy) {
+                preEncodeCancelFlag.set(true)
+                preEncodeDeferred?.cancel()
             }
             val afterLiveAt = SystemClock.elapsedRealtime()
             // Snapshot Live finalize flags BEFORE ws.disconnect() so explicit cleanup can never
@@ -469,7 +599,14 @@ class FloatingDictationSessionManager(
             val skipBatchBecauseLiveConfirmedEmpty = wsServerConfirmedEmpty &&
                 liveText.isEmpty() &&
                 interimSnapshot.isEmpty()
-            if (!liveHealthy && !skipBatchBecauseLiveConfirmedEmpty && backupHasSpeech && networkUp) {
+            com.princeniithompson.rapcha.data.ApiUsageRepository.refreshIfDayRolledOver()
+            val offlineQuotaExhausted = com.princeniithompson.rapcha.data.ApiUsageRepository.usage.value.offlineRateLimited
+            val skipBatchBecauseQuotaExhaustedWithPreview = offlineQuotaExhausted &&
+                (liveText.isNotBlank() || interimSnapshot.isNotBlank())
+            if (skipBatchBecauseQuotaExhaustedWithPreview) {
+                Log.i(TAG, "Skipping batch fallback: daily offline quota already rate-limited (429); delivering live preview immediately")
+            }
+            if (!liveHealthy && !skipBatchBecauseLiveConfirmedEmpty && !skipBatchBecauseQuotaExhaustedWithPreview && backupHasSpeech && networkUp) {
                 onBatchFallbackStarted()
                 Log.i(
                     TAG,
@@ -480,7 +617,8 @@ class FloatingDictationSessionManager(
                 } catch (_: Exception) {
                 }
                 val encodeStartAt = SystemClock.elapsedRealtime()
-                val exported = withContext(Dispatchers.IO) { audioBackup.exportForFallback() }
+                val exported = preEncodeDeferred?.await()
+                    ?: withContext(Dispatchers.IO) { audioBackup.exportForFallback() }
                 encodeMs = (SystemClock.elapsedRealtime() - encodeStartAt).coerceAtLeast(0L)
                 if (exported != null) {
                     batchMime = exported.mimeType
@@ -503,6 +641,9 @@ class FloatingDictationSessionManager(
                         usedBatchFallback = true
                     }
                 }
+            } else {
+                preEncodeCancelFlag.set(true)
+                preEncodeDeferred?.cancel()
             }
             val afterFallbackAt = SystemClock.elapsedRealtime()
 
@@ -549,36 +690,41 @@ class FloatingDictationSessionManager(
                 wsEndpointTimedOut -> DictationFallbackReason.LIVE_TIMEOUT_NO_PREVIEW
                 else -> DictationFallbackReason.LIVE_EMPTY_SERVER_RESPONSE
             }
-            DictationTelemetryRepository.recordSession(
-                context = context,
-                event = DictationTelemetryEvent(
-                    timestampMs = System.currentTimeMillis(),
-                    outcome = outcome,
-                    reason = reason,
-                    audioSec = durationSeconds,
-                    smartMode = activeSmartMode,
-                    tailMs = (afterTailAt - finishStartedAt).coerceAtLeast(0L),
-                    liveMs = (afterLiveAt - afterTailAt).coerceAtLeast(0L),
-                    liveTimeoutBudgetMs = liveTimeoutBudgetMs,
-                    encodeMs = encodeMs,
-                    batchMs = batchMs,
-                    totalMs = (afterFallbackAt - finishStartedAt).coerceAtLeast(0L),
-                    hadPreview = hadPreviewAtComplete,
-                    socketState = socketStateAtComplete,
-                    wsReconnects = wsReconnectCount,
-                    rmsMean = backupRmsMean,
-                    rmsMax = backupRmsMax,
-                    batchMime = batchMime,
-                    batchBytes = batchBytes,
-                    batchHttpCode = batchHttpCode,
-                    batchAttempts = batchAttempts,
-                    networkType = networkType,
-                    wsQueueAtEndBytes = wsQueueAtEndBytes,
-                    wsQueueAtDoneBytes = wsQueueAtDoneBytes,
-                    lastInterimAgeMs = wsLastInterimAgeMs,
-                    postEndFrames = wsPostEndFrames
+            if (telemetryRecordedForSession.compareAndSet(false, true)) {
+                DictationTelemetryRepository.recordSession(
+                    context = context,
+                    event = DictationTelemetryEvent(
+                        timestampMs = System.currentTimeMillis(),
+                        outcome = outcome,
+                        reason = reason,
+                        audioSec = durationSeconds,
+                        smartMode = activeSmartMode,
+                        tailMs = (afterTailAt - finishStartedAt).coerceAtLeast(0L),
+                        liveMs = (afterLiveAt - afterTailAt).coerceAtLeast(0L),
+                        liveTimeoutBudgetMs = liveTimeoutBudgetMs,
+                        encodeMs = encodeMs,
+                        batchMs = batchMs,
+                        totalMs = (afterFallbackAt - finishStartedAt).coerceAtLeast(0L),
+                        hadPreview = hadPreviewAtComplete,
+                        socketState = socketStateAtComplete,
+                        wsReconnects = wsReconnectCount,
+                        rmsMean = backupRmsMean,
+                        rmsMax = backupRmsMax,
+                        batchMime = batchMime,
+                        batchBytes = batchBytes,
+                        batchHttpCode = batchHttpCode,
+                        batchAttempts = batchAttempts,
+                        networkType = networkType,
+                        wsQueueAtEndBytes = wsQueueAtEndBytes,
+                        wsQueueAtDoneBytes = wsQueueAtDoneBytes,
+                        lastInterimAgeMs = wsLastInterimAgeMs,
+                        postEndFrames = wsPostEndFrames,
+                        boostedRmsMean = backupBoostedRmsMean,
+                        boostedRmsMax = backupBoostedRmsMax,
+                        audioSource = audioSourceAtComplete
+                    )
                 )
-            )
+            }
 
             Log.i(
                 TAG,
@@ -592,6 +738,8 @@ class FloatingDictationSessionManager(
             Log.e(TAG, "Error finishing manual activity", e)
             getFullTranscriptText()
         } finally {
+            preEncodeCancelFlag.set(true)
+            runCatching { preEncodeDeferred?.cancelAndJoin() }
             activeSessionId.incrementAndGet()
             isRecording = false
             activeCallerScope = null
@@ -659,6 +807,27 @@ class FloatingDictationSessionManager(
     }
 
     fun release() {
+        val wasActive = isRecording || webSocketClient != null
+        val wsSnapshot = webSocketClient
+        if (wasActive &&
+            sessionStartedAtElapsed > 0L &&
+            telemetryRecordedForSession.compareAndSet(false, true)
+        ) {
+            refreshDurationFromClock()
+            recordCancelledOrSkippedTelemetry(
+                endedReason = "abandoned_release",
+                audioSec = durationSeconds,
+                hadPreview = (wsSnapshot?.hasReceivedLivePreview == true) || interimTranscript.isNotBlank(),
+                socketState = wsSnapshot?.currentSocketStateLabel ?: "null",
+                wsReconnects = wsSnapshot?.totalReconnectAttemptsInSession ?: 0,
+                rmsMean = audioBackup.rmsMean.toInt(),
+                rmsMax = audioBackup.rmsMax.toInt(),
+                boostedRmsMean = audioBackup.boostedRmsMean.toInt(),
+                boostedRmsMax = audioBackup.boostedRmsMax.toInt(),
+                audioSource = audioRecorder.activeSourceTag,
+                networkType = currentNetworkTypeLabel()
+            )
+        }
         activeSessionId.incrementAndGet()
         isRecording = false
         activeCallerScope = null

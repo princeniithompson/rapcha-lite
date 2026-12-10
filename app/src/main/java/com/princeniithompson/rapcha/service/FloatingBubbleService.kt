@@ -1187,7 +1187,7 @@ class FloatingBubbleService : Service() {
         fgsDowngradeJob = null
 
         if (::sessionManager.isInitialized) {
-            stopVoiceTyping()
+            stopVoiceTyping(endedReason = "service_destroyed")
             sessionManager.release()
         }
         FloatingBubbleManager.setNetworkProblem(false)
@@ -1214,7 +1214,7 @@ class FloatingBubbleService : Service() {
         )
         if (TaskRemovalPolicy.shouldReleaseSessionOnTaskRemoved(enabled)) {
             if (::sessionManager.isInitialized) {
-                stopVoiceTyping()
+                stopVoiceTyping(endedReason = "task_removed")
                 sessionManager.release()
             }
             FloatingBubbleManager.setNetworkProblem(false)

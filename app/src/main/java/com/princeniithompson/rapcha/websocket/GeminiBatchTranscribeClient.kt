@@ -208,7 +208,7 @@ object GeminiBatchTranscribeClient {
                         return@withContext BatchTranscribeResult(text = parsed, lastHttpCode = code, attempts = attempt)
                     }
                     Log.w(TAG, "Batch fallback HTTP $code on attempt $attempt")
-                    if (code == 400 || code == 401 || code == 403 || code == 404) {
+                    if (code == 400 || code == 401 || code == 403 || code == 404 || code == 429) {
                         return@withContext BatchTranscribeResult(text = null, lastHttpCode = code, attempts = attempt)
                     }
                 } catch (t: Throwable) {

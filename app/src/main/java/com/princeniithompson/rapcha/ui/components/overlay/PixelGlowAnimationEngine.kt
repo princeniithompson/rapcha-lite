@@ -1017,6 +1017,8 @@ class GlowHeightSpanTracker {
     companion object {
         private const val WINDOW_SECONDS = 5
         const val FROZEN_MIN_SPAN = 0.10f
+        /** Minimum energy during WAITING before flat bars count as a real stuck-animation FROZEN flag. */
+        const val FROZEN_WAITING_ENERGY_THRESHOLD = 0.12f
     }
 
     private val secMinH = FloatArray(WINDOW_SECONDS) { 1f }
@@ -1048,6 +1050,7 @@ class GlowHeightSpanTracker {
         levelDb: Float = -96f,
         timeSinceStartSec: Float = 0f,
         firstReactionLatencyMs: Long = -1L,
+        fpsMode: String = "",
         timestampMs: Long = System.currentTimeMillis()
     ): GlowHeartbeatLogEntry? {
         for (i in heights.indices) {
@@ -1081,7 +1084,8 @@ class GlowHeightSpanTracker {
         if (!max5s.isFinite()) max5s = 0f
 
         val span = (max5s - min5s).coerceAtLeast(0f)
-        val frozen = micActive && span < FROZEN_MIN_SPAN
+        val activelyDriven = state == GlowActivityState.SPEAKING.name || energy >= FROZEN_WAITING_ENERGY_THRESHOLD
+        val frozen = micActive && activelyDriven && span < FROZEN_MIN_SPAN
 
         return GlowHeartbeatLogEntry(
             timestampMs = timestampMs,
@@ -1095,7 +1099,104 @@ class GlowHeightSpanTracker {
             frozen = frozen,
             levelDb = levelDb,
             timeSinceStartSec = timeSinceStartSec,
-            firstReactionLatencyMs = firstReactionLatencyMs
+            firstReactionLatencyMs = firstReactionLatencyMs,
+            fpsMode = fpsMode
         )
+    }
+}
+
+/**
+ * Adaptive Glow frame-rate governor for low-RAM devices with high-refresh displays (>60Hz).
+ *
+ * - Runs at the display's native refresh rate initially and measures Choreographer frame intervals
+ *   for the first [MEASUREMENT_WINDOW_NANOS] (~2 seconds).
+ * - If more than [LATE_FRAME_RATIO_THRESHOLD] (~10%) of frames arrive late (>1.35x native vsync
+ *   interval), steps down cleanly to a phase-locked **60fps cap** (`60-capped`) — never down to 30fps.
+ * - Otherwise keeps running at the native display refresh rate (e.g., `90` or `120`).
+ */
+class AdaptiveGlowFrameRateController {
+    companion object {
+        const val MEASUREMENT_WINDOW_NANOS = 2_000_000_000L
+        const val LATE_FRAME_RATIO_THRESHOLD = 0.10f
+        private const val LATE_FRAME_MULTIPLIER = 1.35
+        private const val CAP_60_INTERVAL_NANOS = 16_666_667L
+        private const val CAP_60_EPSILON_NANOS = 500_000L
+        private const val MIN_MEASURED_FRAMES = 10
+        private const val HIGH_REFRESH_THRESHOLD_HZ = 62
+    }
+
+    var nativeRefreshHz: Int = 60
+        private set
+    var isCappedTo60: Boolean = false
+        private set
+    var measurementComplete: Boolean = false
+        private set
+    var measuredFrames: Int = 0
+        private set
+    var lateFrames: Int = 0
+        private set
+
+    private var lowPowerEnabled: Boolean = false
+    private var lateThresholdNanos: Long = 22_500_000L
+    private var measurementElapsedNanos: Long = 0L
+    private var capAccumulatorNanos: Long = 0L
+
+    /** Diagnostic label logged in 1Hz glow diagnostics, e.g. `"90"` or `"60-capped"`. */
+    val fpsDiagnosticLabel: String
+        get() = if (isCappedTo60) "60-capped" else nativeRefreshHz.toString()
+
+    fun reset(nativeRefreshHzFloat: Float, lowPower: Boolean) {
+        val validHz = if (nativeRefreshHzFloat.isFinite() && nativeRefreshHzFloat >= 24f) {
+            kotlin.math.round(nativeRefreshHzFloat).toInt().coerceIn(30, 240)
+        } else {
+            60
+        }
+        nativeRefreshHz = validHz
+        lowPowerEnabled = lowPower
+        isCappedTo60 = false
+        measuredFrames = 0
+        lateFrames = 0
+        measurementElapsedNanos = 0L
+        capAccumulatorNanos = 0L
+        val nativeIntervalNanos = (1_000_000_000.0 / validHz).toLong()
+        lateThresholdNanos = (nativeIntervalNanos * LATE_FRAME_MULTIPLIER).toLong()
+        // Only low-RAM phones with >60Hz panels need the 2-second step-down probe
+        measurementComplete = !(lowPower && validHz > HIGH_REFRESH_THRESHOLD_HZ)
+    }
+
+    /**
+     * Called on every Choreographer vsync tick with [vsyncDeltaNanos] since the previous vsync.
+     * Returns `true` if this vsync should step & draw a Glow frame, or `false` if skipped by the 60fps cap.
+     */
+    fun onVsyncTick(vsyncDeltaNanos: Long): Boolean {
+        if (vsyncDeltaNanos <= 0L) return false
+
+        if (!measurementComplete) {
+            measuredFrames++
+            if (vsyncDeltaNanos > lateThresholdNanos) {
+                lateFrames++
+            }
+            measurementElapsedNanos += vsyncDeltaNanos.coerceAtMost(100_000_000L)
+            if (measurementElapsedNanos >= MEASUREMENT_WINDOW_NANOS && measuredFrames >= MIN_MEASURED_FRAMES) {
+                val lateRatio = lateFrames.toFloat() / measuredFrames.toFloat()
+                isCappedTo60 = lateRatio > LATE_FRAME_RATIO_THRESHOLD
+                measurementComplete = true
+                capAccumulatorNanos = 0L
+            }
+            return true
+        }
+
+        if (!isCappedTo60) {
+            return true
+        }
+
+        // Phase-locked 60Hz accumulator: draws 2 of every 3 vsyncs on 90Hz and 1 of every 2 on 120Hz -> exact 60fps
+        capAccumulatorNanos += vsyncDeltaNanos.coerceAtMost(50_000_000L)
+        return if (capAccumulatorNanos + CAP_60_EPSILON_NANOS >= CAP_60_INTERVAL_NANOS) {
+            capAccumulatorNanos = (capAccumulatorNanos - CAP_60_INTERVAL_NANOS).coerceAtLeast(0L)
+            true
+        } else {
+            false
+        }
     }
 }

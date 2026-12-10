@@ -157,6 +157,26 @@ class GeminiLiveWebSocketClient(
         const val RAW_LIVE_FALLBACK_TIMEOUT_MS = 4_000L
         /** Patient rescue-split threshold so slow mobile data does not spawn extra WebSockets prematurely. */
         const val SLOW_NETWORK_RESCUE_GAP_MS = 12_000L
+        /**
+         * If a fresh post-end `interim` frame arrived within this window before the primary finalize
+         * deadline, the server is still actively streaming over a congested network (e.g. slow cellular)
+         * and gets one bounded grace extension instead of triggering a slow batch re-upload.
+         */
+        const val ACTIVE_STREAM_GRACE_RECENCY_MS = 2_500L
+        /** Single bounded grace extension granted when post-end interims are actively arriving. */
+        const val ACTIVE_STREAM_GRACE_EXTENSION_MS = 3_500L
+        /**
+         * Absolute hard cap on total Live finalize waiting (primary budget + optional single grace
+         * extension). Once hit, Live settles immediately as timed-out and hands off to batch fallback
+         * even if the server is still streaming interims.
+         */
+        const val MAX_LIVE_FINALIZE_TOTAL_MS = 14_000L
+        /**
+         * When a local backup exists, outbound audio has drained, and ZERO server frames arrive after
+         * `activityEnd`, fail over to batch sooner instead of sitting dead for the full 8.5s-11.5s budget.
+         */
+        const val POST_END_SILENT_STALL_SHORT_MS = 5_000L
+        const val POST_END_SILENT_STALL_LONG_MS = 6_500L
         const val GO_AWAY_FINALIZE_THRESHOLD_MS = 45_000L
 
         /**
@@ -267,6 +287,8 @@ class GeminiLiveWebSocketClient(
     @Volatile private var resolvedEndpointText: String = ""
     private val endpointContinuation = AtomicReference<CancellableContinuation<String>?>(null)
     private var endpointTimeoutRunnable: Runnable? = null
+    private var hardCapTimeoutRunnable: Runnable? = null
+    private var postEndSilentStallRunnable: Runnable? = null
     private var scEmptyGraceRunnable: Runnable? = null
 
     val setupComplete: Boolean
@@ -331,17 +353,50 @@ class GeminiLiveWebSocketClient(
     @Volatile private var lastInterimReceivedAtMs: Long = 0L
     @Volatile var lastInterimAgeAtEndMs: Long = -1L
         private set
-    private val postEndFrameTags = ArrayList<String>(8)
+    @Volatile private var activityEndSentAtMs: Long = 0L
+    @Volatile private var lastPostEndInterimAtMs: Long = 0L
+    @Volatile private var activeFinalizeHardCapMs: Long = MAX_LIVE_FINALIZE_TOTAL_MS
+    private val liveFinalizeGraceUsedInSession = AtomicBoolean(false)
+    val liveFinalizeGraceExtended: Boolean
+        get() = liveFinalizeGraceUsedInSession.get()
+    private val postEndFrameCount = AtomicInteger(0)
+
+    private data class PostEndTagRun(
+        val tag: String,
+        var count: Int = 1,
+        var lastOffsetMs: Long = 0L
+    )
+
+    private val postEndFrameTags = ArrayList<PostEndTagRun>(8)
 
     val postEndFramesSummary: String
         get() = synchronized(postEndFrameTags) {
-            if (postEndFrameTags.isEmpty()) "none" else postEndFrameTags.joinToString(",")
+            if (postEndFrameTags.isEmpty()) {
+                "none"
+            } else {
+                postEndFrameTags.joinToString(",") { run ->
+                    if (run.count <= 1) {
+                        run.tag
+                    } else {
+                        "${run.tag}(x${run.count}@${String.format(Locale.US, "%.1fs", run.lastOffsetMs / 1000.0)})"
+                    }
+                }
+            }
         }
 
     private fun recordPostEndFrameTag(tag: String) {
+        val offsetMs = if (activityEndSentAtMs > 0L) {
+            (clock() - activityEndSentAtMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
         synchronized(postEndFrameTags) {
-            if (postEndFrameTags.size < 6) {
-                postEndFrameTags.add(tag)
+            val last = postEndFrameTags.lastOrNull()
+            if (last != null && last.tag == tag) {
+                last.count += 1
+                last.lastOffsetMs = offsetMs
+            } else if (postEndFrameTags.size < 8) {
+                postEndFrameTags.add(PostEndTagRun(tag = tag, count = 1, lastOffsetMs = offsetMs))
             }
         }
     }
@@ -888,6 +943,8 @@ class GeminiLiveWebSocketClient(
                     }
                     else -> "other"
                 }
+                postEndFrameCount.incrementAndGet()
+                cancelPostEndSilentStallTimer()
                 recordPostEndFrameTag(frameTag)
             }
 
@@ -958,8 +1015,10 @@ class GeminiLiveWebSocketClient(
                     onLog(LogLevel.RECEIVED, TAG, "Interim: ${TranscriptPrivacy.summary(interimText)}", null)
                     noteLiveTranscription(interimText)
                     if (activityEnded.get() && sessionFinalizing.get()) {
+                        lastPostEndInterimAtMs = clock()
                         // Server is actively emitting words after activityEnd; cancel any scEmpty short-circuit.
                         cancelScEmptyGraceTimer()
+                        cancelPostEndSilentStallTimer()
                     }
                 }
 
@@ -1116,6 +1175,7 @@ class GeminiLiveWebSocketClient(
             if (sent) {
                 if (recordMonitor) {
                     val now = clock()
+                    activityEndSentAtMs = now
                     wsQueueBytesAtActivityEnd = runCatching { ws.queueSize() }.getOrDefault(0L)
                     lastInterimAgeAtEndMs = if (lastInterimReceivedAtMs > 0L) {
                         (now - lastInterimReceivedAtMs).coerceAtLeast(0L)
@@ -1136,8 +1196,20 @@ class GeminiLiveWebSocketClient(
     /**
      * Sends activityEnd and suspends until the authoritative transcript arrives.
      * If the server does not answer in time, the last interim preview is returned.
+     *
+     * Activity-aware slow-network protection:
+     * - If the primary budget expires while post-end `interim` frames are STILL actively arriving
+     *   (within [ACTIVE_STREAM_GRACE_RECENCY_MS]) on an open socket, grant one bounded
+     *   +[ACTIVE_STREAM_GRACE_EXTENSION_MS] grace window so Live finishes cleanly instead of
+     *   forcing a slow batch re-upload.
+     * - Conversely, when [hasLocalBackup] is true and ZERO server frames arrive after outbound
+     *   audio has drained, fail over early ([POST_END_SILENT_STALL_SHORT_MS] /
+     *   [POST_END_SILENT_STALL_LONG_MS]) instead of waiting out the full 8.5s-11.5s budget.
      */
-    suspend fun endActivityAndAwaitFinal(timeoutMs: Long = FINAL_TRANSCRIPT_TIMEOUT_MS): String {
+    suspend fun endActivityAndAwaitFinal(
+        timeoutMs: Long = FINAL_TRANSCRIPT_TIMEOUT_MS,
+        hasLocalBackup: Boolean = false
+    ): String {
         if (splitting.get()) {
             suspendCancellableCoroutine<Unit> { cont ->
                 pendingAfterSplit = {
@@ -1167,10 +1239,100 @@ class GeminiLiveWebSocketClient(
                 settleEndpoint(lastInterimText, timedOut = true)
                 return@suspendCancellableCoroutine
             }
-            val timeout = Runnable { settleEndpoint(lastInterimText, timedOut = true) }
+            val effectiveTimeoutMs = timeoutMs.coerceIn(1_000L, MAX_LIVE_FINALIZE_TOTAL_MS)
+            val hardCapMs = minOf(
+                effectiveTimeoutMs + ACTIVE_STREAM_GRACE_EXTENSION_MS,
+                MAX_LIVE_FINALIZE_TOTAL_MS
+            )
+            activeFinalizeHardCapMs = hardCapMs
+
+            val timeout = Runnable { onPrimaryFinalizeTimeout() }
             endpointTimeoutRunnable = timeout
-            mainHandler.postDelayed(timeout, timeoutMs.coerceAtLeast(1_000L))
+            mainHandler.postDelayed(timeout, effectiveTimeoutMs)
+
+            scheduleHardCapFinalizeTimer(hardCapMs)
+
+            if (hasLocalBackup) {
+                val silentStallMs = if (effectiveTimeoutMs <= 8_500L) {
+                    POST_END_SILENT_STALL_SHORT_MS
+                } else {
+                    POST_END_SILENT_STALL_LONG_MS
+                }
+                if (silentStallMs < effectiveTimeoutMs) {
+                    schedulePostEndSilentStallTimer(silentStallMs)
+                }
+            }
         }
+    }
+
+    private fun onPrimaryFinalizeTimeout() {
+        endpointTimeoutRunnable = null
+        if (endpointSettled.get() || !sessionFinalizing.get()) return
+        val lastPostInterim = lastPostEndInterimAtMs
+        val recentPostEndActivity = lastPostInterim > 0L &&
+            (clock() - lastPostInterim) in 0L..ACTIVE_STREAM_GRACE_RECENCY_MS
+        val elapsedSinceEnd = if (activityEndSentAtMs > 0L) {
+            (clock() - activityEndSentAtMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val remainingToHardCapMs = (activeFinalizeHardCapMs - elapsedSinceEnd).coerceAtLeast(0L)
+        val graceDelayMs = minOf(ACTIVE_STREAM_GRACE_EXTENSION_MS, remainingToHardCapMs)
+        if (graceDelayMs >= 500L &&
+            isLiveStreamHealthyForFinalize &&
+            recentPostEndActivity &&
+            liveFinalizeGraceUsedInSession.compareAndSet(false, true)
+        ) {
+            recordPostEndFrameTag("grace+${String.format(Locale.US, "%.1fs", graceDelayMs / 1000.0)}")
+            Log.i(
+                TAG,
+                "Post-end interim arrived ${(clock() - lastPostInterim).coerceAtLeast(0L)}ms ago; extending Live finalize once by ${graceDelayMs}ms (hardCap=${activeFinalizeHardCapMs}ms)"
+            )
+            val graceTimeout = Runnable { settleEndpoint(lastInterimText, timedOut = true) }
+            endpointTimeoutRunnable = graceTimeout
+            mainHandler.postDelayed(graceTimeout, graceDelayMs)
+            return
+        }
+        settleEndpoint(lastInterimText, timedOut = true)
+    }
+
+    private fun scheduleHardCapFinalizeTimer(hardCapMs: Long) {
+        cancelHardCapFinalizeTimer()
+        val runnable = Runnable {
+            hardCapTimeoutRunnable = null
+            if (endpointSettled.get() || !sessionFinalizing.get()) return@Runnable
+            recordPostEndFrameTag("hardCap")
+            Log.i(TAG, "Live finalize hard cap (${hardCapMs}ms) reached; handing off straight to fallback")
+            settleEndpoint(lastInterimText, timedOut = true)
+        }
+        hardCapTimeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, hardCapMs)
+    }
+
+    private fun cancelHardCapFinalizeTimer() {
+        hardCapTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        hardCapTimeoutRunnable = null
+    }
+
+    private fun schedulePostEndSilentStallTimer(delayMs: Long) {
+        cancelPostEndSilentStallTimer()
+        val runnable = Runnable {
+            postEndSilentStallRunnable = null
+            if (endpointSettled.get() || !sessionFinalizing.get()) return@Runnable
+            if (postEndFrameCount.get() > 0) return@Runnable
+            val queuedBytes = runCatching { webSocket?.queueSize() ?: 0L }.getOrDefault(0L)
+            if (queuedBytes > 0L) return@Runnable
+            recordPostEndFrameTag("silentStall")
+            Log.i(TAG, "Zero server frames for ${delayMs}ms after activityEnd with drained queue; failing over early to batch")
+            settleEndpoint(lastInterimText, timedOut = true)
+        }
+        postEndSilentStallRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelPostEndSilentStallTimer() {
+        postEndSilentStallRunnable?.let { mainHandler.removeCallbacks(it) }
+        postEndSilentStallRunnable = null
     }
 
     /**
@@ -1204,6 +1366,8 @@ class GeminiLiveWebSocketClient(
         reconnectAttempts.set(MAX_RECONNECT_ATTEMPTS)
         cancelPendingReconnect()
         cancelScEmptyGraceTimer()
+        cancelPostEndSilentStallTimer()
+        cancelHardCapFinalizeTimer()
         pieceTimeout?.let { mainHandler.removeCallbacks(it) }
         pieceTimeout = null
         cancelCompanionWait()
@@ -1391,6 +1555,8 @@ class GeminiLiveWebSocketClient(
         endpointContinuation.set(null)
         endpointTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         endpointTimeoutRunnable = null
+        cancelHardCapFinalizeTimer()
+        cancelPostEndSilentStallTimer()
         cancelScEmptyGraceTimer()
         pieceTimeout?.let { mainHandler.removeCallbacks(it) }
         pieceTimeout = null
@@ -1406,6 +1572,11 @@ class GeminiLiveWebSocketClient(
         wsQueueBytesAtFinalizeDone = 0L
         lastInterimReceivedAtMs = 0L
         lastInterimAgeAtEndMs = -1L
+        activityEndSentAtMs = 0L
+        lastPostEndInterimAtMs = 0L
+        activeFinalizeHardCapMs = MAX_LIVE_FINALIZE_TOTAL_MS
+        liveFinalizeGraceUsedInSession.set(false)
+        postEndFrameCount.set(0)
         synchronized(postEndFrameTags) {
             postEndFrameTags.clear()
         }
@@ -1462,6 +1633,8 @@ class GeminiLiveWebSocketClient(
         interimPreviewMonitor.onFinalTranscript(clock())
         endpointTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         endpointTimeoutRunnable = null
+        cancelHardCapFinalizeTimer()
+        cancelPostEndSilentStallTimer()
         cancelScEmptyGraceTimer()
         val audio = planner.pieceAudio()
         val raw = text.trim().ifBlank { lastInterimText.trim() }

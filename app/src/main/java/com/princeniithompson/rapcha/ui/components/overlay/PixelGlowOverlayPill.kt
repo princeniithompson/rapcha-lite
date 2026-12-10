@@ -324,8 +324,8 @@ fun PixelGlowOverlayPill(
         }
     }
 
-    // Keep voice-reactive animation running smoothly even on low-end / lowPower devices (paced to 30fps)
-    // and even when system "Reduce animations" is turned on.
+    // Keep voice-reactive animation running smoothly at native refresh rate (stepping down to 60fps
+    // on low-RAM phones only if >10% of frames arrive late in the first 2s) and even when Reduce animations is on.
     val shouldAnimate = !staticPreview && bubbleVisible &&
         (isRecording || isPendingFinalizing)
 
@@ -364,10 +364,11 @@ fun PixelGlowOverlayPill(
                         if (!staticPreview) {
                             val span = (entry.maxH5s - entry.minH5s).coerceAtLeast(0f)
                             val latencyStr = if (entry.firstReactionLatencyMs >= 0L) "${entry.firstReactionLatencyMs}ms" else "pending"
+                            val fpsPart = if (entry.fpsMode.isNotBlank()) " fps=${entry.fpsMode}" else ""
                             val msg = "t=${"%.1f".format(entry.timeSinceStartSec)}s state=${entry.state} " +
                                 "level=${"%.1f".format(entry.levelDb)}dB floor=${"%.1f".format(entry.noiseFloorDb)}dB " +
                                 "energy=${"%.3f".format(entry.energy)} firstReact=$latencyStr " +
-                                "frames=${entry.frameCount} h5s=[${"%.3f".format(entry.minH5s)}..${"%.3f".format(entry.maxH5s)}] " +
+                                "frames=${entry.frameCount}$fpsPart h5s=[${"%.3f".format(entry.minH5s)}..${"%.3f".format(entry.maxH5s)}] " +
                                 "span=${"%.3f".format(span)}"
                             if (entry.frozen) {
                                 Log.w(TAG, "FROZEN $msg")
