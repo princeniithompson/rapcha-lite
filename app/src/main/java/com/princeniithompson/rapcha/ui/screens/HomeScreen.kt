@@ -36,14 +36,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -59,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,6 +95,7 @@ import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.DictationStats
 import com.princeniithompson.rapcha.data.RecentDictations
 import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
+import com.princeniithompson.rapcha.service.floating.FailedDictationRetryManager
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.HomeCarouselPolicy
 import com.princeniithompson.rapcha.ui.components.FloatingDictationPopup
@@ -100,6 +105,7 @@ import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowOverlayPill
 import com.princeniithompson.rapcha.ui.components.overlay.rememberDynamicAuroraPalette
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * v26 Home: the v24 layout again.
@@ -132,9 +138,16 @@ fun HomeScreen(
     drawerAlertCount: Int = 0
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val groupedHistory = remember(recentItems) { recentItems.groupBy { it.dateHeader() } }
     val pendingCandidates by CustomVocabularyRepository.pendingCandidates.collectAsState()
+    val pendingRetry by FailedDictationRetryManager.pendingRetry.collectAsState()
+    val isRetryingDictation by FailedDictationRetryManager.isRetrying.collectAsState()
+
+    LaunchedEffect(Unit) {
+        FailedDictationRetryManager.init(context)
+    }
 
     Column(
         modifier = modifier
@@ -300,6 +313,101 @@ fun HomeScreen(
                                     .testTag("home_keep_awake_cta")
                             ) {
                                 Text("Keep Awake", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+
+            pendingRetry?.let { failedClip ->
+                item(key = "home_retry_dictation_card") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .testTag("home_retry_dictation_card"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.30f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudOff,
+                                    contentDescription = "Failed dictation",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Failed dictation",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${failedClip.audioSec}s",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    if (!isRetryingDictation) {
+                                        coroutineScope.launch {
+                                            FailedDictationRetryManager.retryPending(
+                                                context = context,
+                                                triggerSource = "home",
+                                                showToast = true
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = !isRetryingDictation,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("home_retry_dictation_button")
+                            ) {
+                                if (isRetryingDictation) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Retry failed dictation",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Retry",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
                             }
                         }
                     }

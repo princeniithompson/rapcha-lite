@@ -14,6 +14,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 enum class DictationSessionOutcome(val shortLabel: String) {
     LIVE_OK("Live"),
@@ -41,7 +44,10 @@ enum class DictationFallbackReason(val shortLabel: String) {
     CANCELLED_CONNECT_ERROR("Aborted: connect/session error"),
     CANCELLED_SERVICE_STOPPED("Abandoned: service stopped"),
     CANCELLED_TASK_REMOVED("Abandoned: app swiped away"),
-    CANCELLED_ABANDONED("Cancelled / abandoned")
+    CANCELLED_ABANDONED("Cancelled / abandoned"),
+    LIVE_STALLED_2S_AFTER_COMPLETE("Live stalled (no new text)"),
+    MANUAL_RETRY_OFFLINE("Retry via offline module"),
+    OPTION_B_GAP_RECHECK("Rechecked rough talk via offline")
 }
 
 data class DictationTelemetryEvent(
@@ -72,14 +78,97 @@ data class DictationTelemetryEvent(
     val postEndFrames: String = "none",
     val boostedRmsMean: Int = 0,
     val boostedRmsMax: Int = 0,
-    val audioSource: String = "MIC"
+    val audioSource: String = "MIC",
+    val offlineSpeedKBps: Double = -1.0,
+    val linkUpKbps: Int = 0,
+    val appVersion: String = DeviceDiagnosticsCollector.currentAppVersionLabel,
+    val offlineUploadMs: Long = -1L,
+    val offlineServerWaitMs: Long = -1L,
+    val signalStrengthDbm: Int? = null,
+    val signalBars: Int? = null,
+    val cellularGen: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val estUpKbps: Int? = linkUpKbps.takeIf { it > 0 },
+    val estDownKbps: Int? = null,
+    val internetWorking: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val airplaneMode: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val connectMs: Long = -1L,
+    val batchUploadedBytes: Long = 0L,
+    val netDropCount: Int = 0,
+    val netReturnCount: Int = 0,
+    val netAirplaneEvents: Int = 0,
+    val netOfflineMs: Long = 0L,
+    val netReconnectOk: Int = 0,
+    val netReconnectFail: Int = 0,
+    val lateAudioBytes: Long = 0L,
+    val lostAudioBytes: Long = 0L,
+    val netEvents: List<String> = emptyList(),
+    val netEventsOverflow: Int = 0,
+    val thermalStart: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val thermalEnd: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val batteryTempStartC: Float? = null,
+    val batteryTempEndC: Float? = null,
+    val batteryPctEnd: Int? = null,
+    val chargingEnd: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val afterEndMic: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val afterEndSocket: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val afterEndWakeLock: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val afterEndBubbleAnim: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val queueOverflowed: Boolean = false,
+    val queueOverflowBytes: Long = 0L,
+    val catchUpSendMs: Long = 0L,
+    val fullBackupStatus: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val piecesJoined: Int = 1,
+    val frozenPiecesCount: Int = 0,
+    val possibleGap: Boolean = false,
+    val optionBUsed: String = "no",
+    val optionBTrigger: String = "none",
+    val optionBLiveWordCount: Int = -1,
+    val optionBOfflineWordCount: Int = -1,
+    val rawHeardText: String = "",
+    val finalDeliveredText: String = "",
+    val deliveryTarget: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val socketTimedOut: Boolean = false,
+    val lastSpeechMs: Long = -1L,
+    val lastWordMs: Long = -1L
+)
+
+data class CombinedExportPackage(
+    val logFile: File,
+    val audioFile: File?,
+    val clipCount: Int,
+    val totalAudioDurationMs: Long
+)
+
+data class RetryTelemetryEvent(
+    val timestampMs: Long,
+    val appVersion: String = DeviceDiagnosticsCollector.currentAppVersionLabel,
+    val triggerSource: String,
+    val durationMs: Long,
+    val outcome: String,
+    val reason: String,
+    val audioSec: Int = 0,
+    val audioBytes: Int = 0,
+    val uploadedBytes: Long = 0L,
+    val uploadMs: Long = -1L,
+    val serverWaitMs: Long = -1L,
+    val speedKBps: Double = -1.0,
+    val connectMs: Long = -1L,
+    val netTransport: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val signalBars: Int? = null,
+    val cellularGen: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val estUpKbps: Int? = null,
+    val estDownKbps: Int? = null,
+    val internetWorking: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val airplaneMode: String = DeviceDiagnosticsCollector.UNKNOWN,
+    val httpCode: Int = 0
 )
 
 data class GlowStateLogEntry(
     val timestampMs: Long,
     val state: String,
     val level: Float,
-    val noiseFloor: Float
+    val noiseFloor: Float,
+    val appVersion: String = DeviceDiagnosticsCollector.currentAppVersionLabel
 )
 
 data class GlowHeartbeatLogEntry(
@@ -95,7 +184,8 @@ data class GlowHeartbeatLogEntry(
     val levelDb: Float = -96f,
     val timeSinceStartSec: Float = 0f,
     val firstReactionLatencyMs: Long = -1L,
-    val fpsMode: String = ""
+    val fpsMode: String = "",
+    val appVersion: String = DeviceDiagnosticsCollector.currentAppVersionLabel
 )
 
 data class TelescopeTelemetryEvent(
@@ -109,7 +199,8 @@ data class TelescopeTelemetryEvent(
     val httpCode: Int,
     val chunkCount: Int,
     val finishReason: String,
-    val detail: String = ""
+    val detail: String = "",
+    val appVersion: String = DeviceDiagnosticsCollector.currentAppVersionLabel
 )
 
 data class OnboardingTelemetryEvent(
@@ -117,7 +208,8 @@ data class OnboardingTelemetryEvent(
     val stage: String,
     val outcome: String,
     val elapsedMs: Long,
-    val detail: String = ""
+    val detail: String = "",
+    val appVersion: String = DeviceDiagnosticsCollector.currentAppVersionLabel
 )
 
 data class DictationTelemetrySnapshot(
@@ -134,12 +226,13 @@ data class DictationTelemetrySnapshot(
 )
 
 /**
- * Release-safe, privacy-safe "black box flight recorder" for Rapcha dictation, Telescope,
- * and onboarding key-setup telemetry.
+ * Release-safe, privacy-safe "black box flight recorder" for Rapcha dictation, retries,
+ * Telescope, and onboarding key-setup telemetry.
  *
- * Persists strictly technical telemetry (timings, socket state, RMS stats, reason codes,
- * HTTP status codes, character counts) into SharedPreferences so R8 release stripping never removes it.
- * Dictated transcript text, highlighted messages, emails, and API keys are NEVER recorded here.
+ * Persists strictly technical telemetry (timings, socket state, network/thermal snapshots,
+ * RMS stats, reason codes, HTTP status codes, character counts) on a dedicated background
+ * thread so UI/audio threads never serialize JSON or touch disk. Dictated transcript text,
+ * voice audio, highlighted messages, emails, and API keys are NEVER recorded here.
  */
 object DictationTelemetryRepository {
     private const val PREFS_NAME = "rapcha_dictation_telemetry_v1"
@@ -154,21 +247,32 @@ object DictationTelemetryRepository {
     private const val KEY_EVENTS = "events_ring_json"
     private const val KEY_LAST_UPDATED = "last_updated_ms"
 
+    private const val KEY_RETRY_EVENTS = "retry_events_ring_json"
     private const val KEY_GLOW_STATES = "glow_states_ring_json"
     private const val KEY_GLOW_HEARTBEATS = "glow_heartbeats_ring_json"
     private const val KEY_TELESCOPE_EVENTS = "telescope_events_ring_json"
     private const val KEY_ONBOARDING_EVENTS = "onboarding_events_ring_json"
 
     const val MAX_EVENTS = 150
-    private const val MAX_GLOW_STATES = 60
-    private const val MAX_GLOW_HEARTBEATS = 60
-    const val MAX_TELESCOPE_EVENTS = 60
-    const val MAX_ONBOARDING_EVENTS = 40
+    const val MAX_RETRY_EVENTS = 60
+    private const val MAX_TRANSCRIPT_LOG_CHARS = 6_000
+    private const val MAX_TELESCOPE_EVENTS = 60
+    private const val MAX_ONBOARDING_EVENTS = 40
+    private const val MAX_NET_EVENTS_PER_SESSION = SessionNetworkTracker.MAX_EVENTS_PER_SESSION
 
     private val lock = Any()
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "rapcha-telemetry-io").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY + 1
+        }
+    }
+    /** Optional test seam: records which thread executed the last persistence task. */
+    @Volatile internal var lastPersistThreadName: String = ""
+        private set
+
     private var prefs: SharedPreferences? = null
-    private val glowStateRing = ArrayDeque<GlowStateLogEntry>(MAX_GLOW_STATES)
-    private val glowHeartbeatRing = ArrayDeque<GlowHeartbeatLogEntry>(MAX_GLOW_HEARTBEATS)
+    private val retryEventRing = ArrayDeque<RetryTelemetryEvent>(MAX_RETRY_EVENTS)
     private val telescopeEventRing = ArrayDeque<TelescopeTelemetryEvent>(MAX_TELESCOPE_EVENTS)
     private val onboardingEventRing = ArrayDeque<OnboardingTelemetryEvent>(MAX_ONBOARDING_EVENTS)
 
@@ -176,51 +280,259 @@ object DictationTelemetryRepository {
     val snapshot: StateFlow<DictationTelemetrySnapshot> = _snapshot.asStateFlow()
 
     fun init(context: Context) {
+        runCatching {
+            synchronized(lock) {
+                if (prefs == null) {
+                    prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    loadLocked()
+                }
+            }
+        }
+    }
+
+    /** Blocks briefly until all queued background log writes finish (for deterministic unit tests). */
+    internal fun flushPendingWritesForTest(timeoutMs: Long = 3_000L) {
+        val latch = CountDownLatch(1)
+        runCatching {
+            persistExecutor.execute { latch.countDown() }
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** Resets cached SharedPreferences handle so a test can verify reload from disk cleanly. */
+    internal fun reloadFromPrefsForTest(context: Context) {
+        flushPendingWritesForTest()
         synchronized(lock) {
-            if (prefs == null) {
-                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                loadLocked()
+            prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            loadLocked()
+        }
+    }
+
+    private fun enqueueBackgroundWrite(task: () -> Unit) {
+        runCatching {
+            persistExecutor.execute {
+                lastPersistThreadName = Thread.currentThread().name
+                runCatching { task() }
             }
         }
     }
 
     fun recordSession(context: Context?, event: DictationTelemetryEvent) {
+        val nextSnapshot: DictationTelemetrySnapshot
+        val sp: SharedPreferences?
+        val boundedEvent = event.copy(
+            netEvents = event.netEvents.take(MAX_NET_EVENTS_PER_SESSION)
+                .map { it.take(SessionNetworkTracker.MAX_EVENT_LEN) },
+            netOfflineMs = event.netOfflineMs.coerceAtLeast(0L),
+            lateAudioBytes = event.lateAudioBytes.coerceAtLeast(0L),
+            lostAudioBytes = event.lostAudioBytes.coerceAtLeast(0L),
+            batchUploadedBytes = event.batchUploadedBytes.coerceAtLeast(0L),
+            queueOverflowed = event.queueOverflowed || event.queueOverflowBytes > 0L,
+            queueOverflowBytes = event.queueOverflowBytes.coerceAtLeast(0L),
+            catchUpSendMs = event.catchUpSendMs.coerceAtLeast(0L),
+            fullBackupStatus = event.fullBackupStatus.ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+            piecesJoined = event.piecesJoined.coerceAtLeast(0),
+            frozenPiecesCount = event.frozenPiecesCount.coerceAtLeast(0),
+            optionBUsed = event.optionBUsed.ifBlank { "no" },
+            optionBTrigger = event.optionBTrigger.ifBlank { "none" },
+            optionBLiveWordCount = if (event.optionBLiveWordCount >= 0) event.optionBLiveWordCount else -1,
+            optionBOfflineWordCount = if (event.optionBOfflineWordCount >= 0) event.optionBOfflineWordCount else -1,
+            rawHeardText = sanitizeTranscriptForLog(event.rawHeardText),
+            finalDeliveredText = sanitizeTranscriptForLog(event.finalDeliveredText),
+            deliveryTarget = event.deliveryTarget.ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+            socketTimedOut = event.socketTimedOut,
+            lastSpeechMs = event.lastSpeechMs,
+            lastWordMs = event.lastWordMs
+        )
         synchronized(lock) {
             if (prefs == null && context != null) {
-                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs = runCatching {
+                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                }.getOrNull()
                 loadLocked()
             }
             val current = _snapshot.value
             val updatedReasons = current.reasonCounts.toMutableMap()
-            if (event.outcome != DictationSessionOutcome.LIVE_OK &&
-                event.reason != DictationFallbackReason.NONE_LIVE_OK
+            if (boundedEvent.outcome != DictationSessionOutcome.LIVE_OK &&
+                boundedEvent.reason != DictationFallbackReason.NONE_LIVE_OK
             ) {
-                updatedReasons[event.reason] = (updatedReasons[event.reason] ?: 0) + 1
+                updatedReasons[boundedEvent.reason] = (updatedReasons[boundedEvent.reason] ?: 0) + 1
             }
 
             val updatedEvents = ArrayList<DictationTelemetryEvent>(minOf(current.recentEvents.size + 1, MAX_EVENTS))
-            updatedEvents.add(event)
+            updatedEvents.add(boundedEvent)
             val takeExisting = (MAX_EVENTS - 1).coerceAtLeast(0)
             if (current.recentEvents.isNotEmpty() && takeExisting > 0) {
                 updatedEvents.addAll(current.recentEvents.take(takeExisting))
             }
 
-            val next = DictationTelemetrySnapshot(
+            nextSnapshot = DictationTelemetrySnapshot(
                 totalSessions = current.totalSessions + 1,
-                liveOkCount = current.liveOkCount + if (event.outcome == DictationSessionOutcome.LIVE_OK) 1 else 0,
-                batchFallbackCount = current.batchFallbackCount + if (event.outcome == DictationSessionOutcome.BATCH_FALLBACK) 1 else 0,
-                emergencyInterimCount = current.emergencyInterimCount + if (event.outcome == DictationSessionOutcome.EMERGENCY_INTERIM) 1 else 0,
-                silentSkippedCount = current.silentSkippedCount + if (event.outcome == DictationSessionOutcome.SILENT_SKIPPED) 1 else 0,
-                emptyResultCount = current.emptyResultCount + if (event.outcome == DictationSessionOutcome.EMPTY_RESULT) 1 else 0,
-                cancelledCount = current.cancelledCount + if (event.outcome == DictationSessionOutcome.CANCELLED) 1 else 0,
+                liveOkCount = current.liveOkCount + if (boundedEvent.outcome == DictationSessionOutcome.LIVE_OK) 1 else 0,
+                batchFallbackCount = current.batchFallbackCount + if (boundedEvent.outcome == DictationSessionOutcome.BATCH_FALLBACK) 1 else 0,
+                emergencyInterimCount = current.emergencyInterimCount + if (boundedEvent.outcome == DictationSessionOutcome.EMERGENCY_INTERIM) 1 else 0,
+                silentSkippedCount = current.silentSkippedCount + if (boundedEvent.outcome == DictationSessionOutcome.SILENT_SKIPPED) 1 else 0,
+                emptyResultCount = current.emptyResultCount + if (boundedEvent.outcome == DictationSessionOutcome.EMPTY_RESULT) 1 else 0,
+                cancelledCount = current.cancelledCount + if (boundedEvent.outcome == DictationSessionOutcome.CANCELLED) 1 else 0,
                 reasonCounts = updatedReasons,
                 recentEvents = updatedEvents,
-                lastUpdatedMs = event.timestampMs
+                lastUpdatedMs = boundedEvent.timestampMs
             )
-            persistAndEmitLocked(next)
+            _snapshot.value = nextSnapshot
+            sp = prefs
+        }
+        if (sp != null) {
+            enqueueBackgroundWrite { persistSnapshotToPrefs(sp, nextSnapshot) }
         }
     }
 
+    /**
+     * Updates the post-session resource check (`mic`, `socket`, `wakeLock`, `bubbleAnim`) on an
+     * already-recorded session entry once teardown / exit animation has settled.
+     */
+    fun updateSessionPostEndCheck(
+        context: Context?,
+        eventTimestampMs: Long,
+        micRunning: String,
+        socketRunning: String,
+        wakeLockHeld: String,
+        bubbleAnimRunning: String
+    ) {
+        val nextSnapshot: DictationTelemetrySnapshot
+        val sp: SharedPreferences?
+        synchronized(lock) {
+            if (prefs == null && context != null) {
+                prefs = runCatching {
+                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                }.getOrNull()
+                loadLocked()
+            }
+            val current = _snapshot.value
+            val idx = current.recentEvents.indexOfFirst { it.timestampMs == eventTimestampMs }
+            if (idx < 0) return
+            val updatedList = current.recentEvents.toMutableList()
+            val target = updatedList[idx]
+            updatedList[idx] = target.copy(
+                afterEndMic = micRunning,
+                afterEndSocket = socketRunning,
+                afterEndWakeLock = wakeLockHeld,
+                afterEndBubbleAnim = bubbleAnimRunning
+            )
+            nextSnapshot = current.copy(recentEvents = updatedList)
+            _snapshot.value = nextSnapshot
+            sp = prefs
+        }
+        if (sp != null) {
+            enqueueBackgroundWrite { persistSnapshotToPrefs(sp, nextSnapshot) }
+        }
+    }
+
+    /**
+     * Updates whether the full session audio backup was kept or deleted once final text delivery
+     * settles (e.g. deleted after safe text injection/save, or kept if saving failed).
+     */
+    fun updateSessionBackupStatus(
+        context: Context?,
+        eventTimestampMs: Long,
+        backupStatus: String
+    ) {
+        updateSessionDeliveryResult(
+            context = context,
+            eventTimestampMs = eventTimestampMs,
+            finalDeliveredText = null,
+            deliveryTarget = null,
+            backupStatus = backupStatus
+        )
+    }
+
+    /**
+     * Updates final delivered text, delivery target (`text_field`, `clipboard`, `failed`), and/or
+     * full backup status once text injection/copy finishes.
+     */
+    fun updateSessionDeliveryResult(
+        context: Context?,
+        eventTimestampMs: Long,
+        finalDeliveredText: String?,
+        deliveryTarget: String?,
+        backupStatus: String? = null
+    ) {
+        if (eventTimestampMs <= 0L) return
+        val nextSnapshot: DictationTelemetrySnapshot
+        val sp: SharedPreferences?
+        synchronized(lock) {
+            if (prefs == null && context != null) {
+                prefs = runCatching {
+                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                }.getOrNull()
+                loadLocked()
+            }
+            val current = _snapshot.value
+            val idx = current.recentEvents.indexOfFirst { it.timestampMs == eventTimestampMs }
+            if (idx < 0) return
+            val updatedList = current.recentEvents.toMutableList()
+            val target = updatedList[idx]
+            val newFinal = if (finalDeliveredText != null) sanitizeTranscriptForLog(finalDeliveredText) else target.finalDeliveredText
+            val newDelivery = deliveryTarget?.ifBlank { DeviceDiagnosticsCollector.UNKNOWN } ?: target.deliveryTarget
+            val newBackup = backupStatus?.ifBlank { DeviceDiagnosticsCollector.UNKNOWN } ?: target.fullBackupStatus
+            if (target.finalDeliveredText == newFinal &&
+                target.deliveryTarget == newDelivery &&
+                target.fullBackupStatus == newBackup
+            ) {
+                return
+            }
+            updatedList[idx] = target.copy(
+                finalDeliveredText = newFinal,
+                deliveryTarget = newDelivery,
+                fullBackupStatus = newBackup
+            )
+            nextSnapshot = current.copy(recentEvents = updatedList)
+            _snapshot.value = nextSnapshot
+            sp = prefs
+        }
+        if (sp != null) {
+            enqueueBackgroundWrite { persistSnapshotToPrefs(sp, nextSnapshot) }
+        }
+    }
+
+    private fun sanitizeTranscriptForLog(raw: String): String {
+        val cleaned = raw.replace('\r', ' ').replace('\n', ' ').trim()
+        return if (cleaned.length <= MAX_TRANSCRIPT_LOG_CHARS) {
+            cleaned
+        } else {
+            cleaned.take(MAX_TRANSCRIPT_LOG_CHARS) + " [truncated]"
+        }
+    }
+
+    fun recordRetryEvent(
+        context: Context?,
+        event: RetryTelemetryEvent
+    ) {
+        val copy: List<RetryTelemetryEvent>
+        val sp: SharedPreferences?
+        synchronized(lock) {
+            if (prefs == null && context != null) {
+                prefs = runCatching {
+                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                }.getOrNull()
+                loadLocked()
+            }
+            retryEventRing.addFirst(event)
+            while (retryEventRing.size > MAX_RETRY_EVENTS) {
+                retryEventRing.removeLast()
+            }
+            copy = retryEventRing.toList()
+            sp = prefs
+        }
+        if (sp != null) {
+            enqueueBackgroundWrite { persistRetryEventsToPrefs(sp, copy) }
+        }
+    }
+
+    fun recentRetryEvents(): List<RetryTelemetryEvent> =
+        synchronized(lock) { retryEventRing.toList() }
+
+    /** Glow visual animation logging intentionally disabled to keep diagnostics focused on Network + Accuracy. */
+    @Suppress("UNUSED_PARAMETER")
     fun recordGlowState(
         context: Context?,
         state: String,
@@ -228,57 +540,45 @@ object DictationTelemetryRepository {
         noiseFloor: Float,
         timestampMs: Long = System.currentTimeMillis()
     ) {
-        synchronized(lock) {
-            if (prefs == null && context != null) {
-                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                loadLocked()
-            }
-            glowStateRing.addFirst(
-                GlowStateLogEntry(
-                    timestampMs = timestampMs,
-                    state = state,
-                    level = level,
-                    noiseFloor = noiseFloor
-                )
-            )
-            while (glowStateRing.size > MAX_GLOW_STATES) {
-                glowStateRing.removeLast()
-            }
-            persistGlowStatesLocked()
-        }
+        // No-op: visual glow transitions are excluded from logs.
     }
 
+    /** Glow 1Hz heartbeat logging intentionally disabled to keep diagnostics focused on Network + Accuracy. */
+    @Suppress("UNUSED_PARAMETER")
     fun recordGlowHeartbeat(
         context: Context?,
         entry: GlowHeartbeatLogEntry
     ) {
-        synchronized(lock) {
-            if (prefs == null && context != null) {
-                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                loadLocked()
-            }
-            glowHeartbeatRing.addFirst(entry)
-            while (glowHeartbeatRing.size > MAX_GLOW_HEARTBEATS) {
-                glowHeartbeatRing.removeLast()
-            }
-            persistGlowHeartbeatsLocked()
-        }
+        // No-op: visual glow heartbeats are excluded from logs.
     }
 
     fun recordTelescopeEvent(
         context: Context?,
         event: TelescopeTelemetryEvent
     ) {
+        val copy: List<TelescopeTelemetryEvent>
+        val sp: SharedPreferences?
         synchronized(lock) {
             if (prefs == null && context != null) {
-                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs = runCatching {
+                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                }.getOrNull()
                 loadLocked()
             }
-            telescopeEventRing.addFirst(event)
+            val stamped = if (event.appVersion.isBlank()) {
+                event.copy(appVersion = DeviceDiagnosticsCollector.currentAppVersionLabel)
+            } else {
+                event
+            }
+            telescopeEventRing.addFirst(stamped)
             while (telescopeEventRing.size > MAX_TELESCOPE_EVENTS) {
                 telescopeEventRing.removeLast()
             }
-            persistTelescopeEventsLocked()
+            copy = telescopeEventRing.toList()
+            sp = prefs
+        }
+        if (sp != null) {
+            enqueueBackgroundWrite { persistTelescopeEventsToPrefs(sp, copy) }
         }
     }
 
@@ -290,9 +590,13 @@ object DictationTelemetryRepository {
         detail: String = "",
         timestampMs: Long = System.currentTimeMillis()
     ) {
+        val copy: List<OnboardingTelemetryEvent>
+        val sp: SharedPreferences?
         synchronized(lock) {
             if (prefs == null && context != null) {
-                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs = runCatching {
+                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                }.getOrNull()
                 loadLocked()
             }
             onboardingEventRing.addFirst(
@@ -301,13 +605,18 @@ object DictationTelemetryRepository {
                     stage = stage,
                     outcome = outcome,
                     elapsedMs = elapsedMs.coerceAtLeast(0L),
-                    detail = detail.take(120)
+                    detail = detail.take(120),
+                    appVersion = DeviceDiagnosticsCollector.currentAppVersionLabel
                 )
             )
             while (onboardingEventRing.size > MAX_ONBOARDING_EVENTS) {
                 onboardingEventRing.removeLast()
             }
-            persistOnboardingEventsLocked()
+            copy = onboardingEventRing.toList()
+            sp = prefs
+        }
+        if (sp != null) {
+            enqueueBackgroundWrite { persistOnboardingEventsToPrefs(sp, copy) }
         }
     }
 
@@ -318,36 +627,59 @@ object DictationTelemetryRepository {
         synchronized(lock) { onboardingEventRing.toList() }
 
     fun clearAll(context: Context? = null) {
+        val sp: SharedPreferences?
         synchronized(lock) {
-            if (prefs == null && context != null) {
-                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (context != null) {
+                prefs = runCatching {
+                    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                }.getOrNull()
             }
-            val empty = DictationTelemetrySnapshot()
-            _snapshot.value = empty
-            glowStateRing.clear()
-            glowHeartbeatRing.clear()
+            _snapshot.value = DictationTelemetrySnapshot()
+            retryEventRing.clear()
             telescopeEventRing.clear()
             onboardingEventRing.clear()
-            prefs?.edit()?.clear()?.apply()
-            context?.let { cleanupExportCache(it) }
+            sp = prefs
+        }
+        if (sp != null) {
+            enqueueBackgroundWrite { sp.edit().clear().apply() }
+        }
+        if (context != null) {
+            AccuracyAudioVault.clearAll(context)
+            enqueueBackgroundWrite { cleanupExportCache(context) }
         }
     }
 
-    fun buildReportText(context: Context, nowMs: Long = System.currentTimeMillis()): String {
+    fun buildReportText(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+        audioRangesBySession: Map<Long, CombinedClipRange>? = null
+    ): String {
         init(context)
-        ApiUsageRepository.init(context)
+        runCatching { ApiUsageRepository.init(context) }
+        runCatching { AccuracyAudioVault.init(context) }
         val snap = _snapshot.value
         val usage = ApiUsageRepository.usage.value
+        val vaultSnap = AccuracyAudioVault.snapshot.value
+        val effectiveAudioRanges: Map<Long, CombinedClipRange> = audioRangesBySession
+            ?: AccuracyAudioVault.estimateCombinedRanges(context).associateBy { it.sessionTimestampMs }
         val tsFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
         return buildString {
-            appendLine("=== RAPCHA DIAGNOSTIC REPORT ===")
-            appendLine("Privacy: Technical telemetry only. Zero dictated text is recorded (no messages, emails, or keys).")
+            appendLine("=== RAPCHA NETWORK & ACCURACY DIAGNOSTIC REPORT ===")
+            appendLine("Scope: Network + Dictation Accuracy only (glow & UI animation logs removed).")
             appendLine("Exported: ${tsFormat.format(Date(nowMs))}")
             appendLine("App: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}, ${BuildConfig.BUILD_TYPE})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
-            val forceVr = com.princeniithompson.rapcha.audio.AudioSourcePreference.isForceVoiceRecognitionEnabled(context)
+            val forceVr = runCatching {
+                com.princeniithompson.rapcha.audio.AudioSourcePreference.isForceVoiceRecognitionEnabled(context)
+            }.getOrDefault(false)
             appendLine("Audio source preference: ${if (forceVr) "VOICE_RECOGNITION (forced)" else "MIC (default)"}")
+            appendLine(
+                "Accuracy capture: ${if (vaultSnap.enabled) "ON" else "OFF"} | " +
+                    "Audio vault=${vaultSnap.clipCount} talks, " +
+                    "${AccuracyAudioVault.formatDurationShort(vaultSnap.totalDurationMs)} / 3h " +
+                    "(${AccuracyAudioVault.formatSizeMb(vaultSnap.totalBytes)} / 30.0 MB)"
+            )
             appendLine(
                 "Quota snapshot: Offline=${usage.offlineUsed}/${if (usage.offlineUnlimited) "Unlimited" else usage.offlineLimit} " +
                     "| Modules=${usage.modulesUsed}/${if (usage.modulesUnlimited) "Unlimited" else usage.modulesLimit} " +
@@ -368,6 +700,32 @@ object DictationTelemetryRepository {
                 val fallbackPct = (snap.batchFallbackCount * 100.0) / nonSilent
                 appendLine(String.format(Locale.US, "Offline fallback rate (non-silent): %.1f%% (%d/%d)", fallbackPct, snap.batchFallbackCount, nonSilent))
             }
+            val retriesCopy = synchronized(lock) { retryEventRing.toList() }
+            val retriesWorked = retriesCopy.count { it.outcome == "worked" }
+            val retriesFailed = retriesCopy.count { it.outcome != "worked" }
+            appendLine("Retries logged: ${retriesCopy.size} (worked=$retriesWorked, failed=$retriesFailed)")
+            val totalDrops = snap.recentEvents.sumOf { it.netDropCount }
+            val totalOfflineMs = snap.recentEvents.sumOf { it.netOfflineMs.coerceAtLeast(0L) }
+            val totalReconnOk = snap.recentEvents.sumOf { it.netReconnectOk }
+            val totalReconnFail = snap.recentEvents.sumOf { it.netReconnectFail }
+            val totalLateBytes = snap.recentEvents.sumOf { it.lateAudioBytes.coerceAtLeast(0L) }
+            val totalLostBytes = snap.recentEvents.sumOf { it.lostAudioBytes.coerceAtLeast(0L) }
+            appendLine(
+                "Network in recent talks: drops=$totalDrops offline=${totalOfflineMs}ms " +
+                    "reconn_ok=$totalReconnOk reconn_fail=$totalReconnFail " +
+                    "late=${DeviceDiagnosticsCollector.formatPcmAudioAmount(totalLateBytes)} " +
+                    "lost=${DeviceDiagnosticsCollector.formatPcmAudioAmount(totalLostBytes)}"
+            )
+            val overflowTalks = snap.recentEvents.count { it.queueOverflowed || it.queueOverflowBytes > 0L }
+            val totalOverflowBytes = snap.recentEvents.sumOf { it.queueOverflowBytes.coerceAtLeast(0L) }
+            val maxCatchUpMs = snap.recentEvents.maxOfOrNull { it.catchUpSendMs.coerceAtLeast(0L) } ?: 0L
+            val keptBackups = snap.recentEvents.count { it.fullBackupStatus == "kept" }
+            val deletedBackups = snap.recentEvents.count { it.fullBackupStatus == "deleted" }
+            appendLine(
+                "Queue & backup in recent talks: overflow_talks=$overflowTalks " +
+                    "overflow=${DeviceDiagnosticsCollector.formatPcmAudioAmount(totalOverflowBytes)} " +
+                    "catchup_max=${maxCatchUpMs}ms backup_kept=$keptBackups backup_deleted=$deletedBackups"
+            )
             appendLine()
 
             appendLine("--- FALLBACK & NON-LIVE REASONS ---")
@@ -399,130 +757,248 @@ object DictationTelemetryRepository {
                 appendLine()
             }
 
-            appendLine("--- EVENT RING BUFFER (NEWEST FIRST, MAX $MAX_EVENTS) ---")
+            appendLine("--- TALKS (CHRONOLOGICAL ORDER, MATCHING COMBINED AUDIO) ---")
             if (snap.recentEvents.isEmpty()) {
                 appendLine("No dictation sessions recorded yet.")
             } else {
-                snap.recentEvents.forEachIndexed { idx, e ->
-                    val mode = if (e.smartMode) "SMART" else "RAW"
-                    val srcLabel = e.audioSource.ifBlank { "MIC" }
-                    appendLine(
-                        "[${idx + 1}] ${tsFormat.format(Date(e.timestampMs))} | ${e.outcome.name} | ${e.reason.name} | " +
-                            "audio=${e.audioSec}s mode=$mode src=$srcLabel net=${e.networkType} sock=${e.socketState} reconn=${e.wsReconnects} preview=${if (e.hadPreview) 1 else 0} | " +
-                            "tail=${e.tailMs}ms live=${e.liveMs}ms(budget=${e.liveTimeoutBudgetMs}ms) enc=${e.encodeMs}ms batch=${e.batchMs}ms total=${e.totalMs}ms | " +
-                            "rms=${e.rmsMean}/${e.rmsMax} boost_rms=${e.boostedRmsMean}/${e.boostedRmsMax} | ws_q=${e.wsQueueAtEndBytes}->${e.wsQueueAtDoneBytes}B interim_age=${e.lastInterimAgeMs}ms post_end=${e.postEndFrames} | " +
-                            "batch_http=${e.batchHttpCode}(try=${e.batchAttempts}) mime=${e.batchMime} bytes=${e.batchBytes}"
+                val chronologicalEvents = snap.recentEvents.sortedBy { it.timestampMs }
+                chronologicalEvents.forEachIndexed { idx, e ->
+                    val audioRange = effectiveAudioRanges[e.timestampMs]
+                    val talkNum = audioRange?.talkIndex ?: (idx + 1)
+                    appendSessionLine(
+                        sb = this,
+                        talkNumber = talkNum,
+                        e = e,
+                        tsFormat = tsFormat,
+                        audioRange = audioRange
                     )
                 }
             }
 
-            val glowCopy = synchronized(lock) { glowStateRing.toList() }
-            if (glowCopy.isNotEmpty()) {
-                appendLine()
-                appendLine("--- GLOW STATE TRANSITIONS (NEWEST FIRST, MAX $MAX_GLOW_STATES) ---")
-                val glowTs = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-                glowCopy.forEachIndexed { idx, g ->
-                    appendLine(
-                        String.format(
-                            Locale.US,
-                            "[%d] %s | state=%s | x=%.3f | floorDb=%.1fdB",
-                            idx + 1,
-                            glowTs.format(Date(g.timestampMs)),
-                            g.state,
-                            g.level,
-                            g.noiseFloor
-                        )
-                    )
-                }
-            }
-
-            val heartbeatCopy = synchronized(lock) { glowHeartbeatRing.toList() }
-            if (heartbeatCopy.isNotEmpty()) {
-                appendLine()
-                appendLine("--- GLOW 1HZ DIAGNOSTICS (NEWEST FIRST, MAX $MAX_GLOW_HEARTBEATS) ---")
-                val hbTs = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-                heartbeatCopy.forEachIndexed { idx, hb ->
-                    val status = if (hb.frozen) "FROZEN" else "OK"
-                    val span = (hb.maxH5s - hb.minH5s).coerceAtLeast(0f)
-                    val latencyStr = if (hb.firstReactionLatencyMs >= 0L) "${hb.firstReactionLatencyMs}ms" else "pending"
-                    val fpsSegment = if (hb.fpsMode.isNotBlank()) " | fps=${hb.fpsMode}" else ""
-                    appendLine(
-                        String.format(
-                            Locale.US,
-                            "[%d] %s | t=%.1fs | state=%s | level=%.1fdB | floor=%.1fdB | energy=%.3f | firstReact=%s | frames=%d%s | h5s=[%.3f..%.3f] (span=%.3f) | %s",
-                            idx + 1,
-                            hbTs.format(Date(hb.timestampMs)),
-                            hb.timeSinceStartSec,
-                            hb.state,
-                            hb.levelDb,
-                            hb.noiseFloorDb,
-                            hb.energy,
-                            latencyStr,
-                            hb.frameCount,
-                            fpsSegment,
-                            hb.minH5s,
-                            hb.maxH5s,
-                            span,
-                            status
-                        )
-                    )
-                }
-            }
-
-            val telescopeCopy = synchronized(lock) { telescopeEventRing.toList() }
             appendLine()
-            appendLine("--- TELESCOPE (HIGHLIGHT & REPLY) TELEMETRY (NEWEST FIRST, MAX $MAX_TELESCOPE_EVENTS) ---")
-            if (telescopeCopy.isEmpty()) {
-                appendLine("No Telescope highlight/reply runs recorded yet.")
+            appendLine("--- RETRY LOG (NEWEST FIRST, MAX $MAX_RETRY_EVENTS) ---")
+            if (retriesCopy.isEmpty()) {
+                appendLine("No dictation retries recorded yet.")
             } else {
-                val okCount = telescopeCopy.count { it.outcome == "OK" || it.outcome == "FALLBACK_OK" }
-                val interruptedCount = telescopeCopy.count { it.outcome == "STREAM_INTERRUPTED" || it.outcome == "FALLBACK_OK" }
-                val errorCount = telescopeCopy.count { it.outcome != "OK" && it.outcome != "FALLBACK_OK" }
-                val ttftValues = telescopeCopy.filter { it.ttftMs > 0L }.map { it.ttftMs }.sorted()
-                val totalValues = telescopeCopy.filter { it.totalMs > 0L }.map { it.totalMs }.sorted()
-                appendLine(
-                    "Summary: total=${telescopeCopy.size} ok=$okCount stream_interrupted=$interruptedCount errors=$errorCount" +
-                        (if (ttftValues.isNotEmpty()) " | ttft_med=${median(ttftValues)}ms" else "") +
-                        (if (totalValues.isNotEmpty()) " | total_med=${median(totalValues)}ms" else "")
-                )
-                telescopeCopy.forEachIndexed { idx, t ->
-                    val detailPart = if (t.detail.isNotBlank()) " | detail=${t.detail}" else ""
+                retriesCopy.forEachIndexed { idx, r ->
+                    val vLabel = r.appVersion.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
+                    val durLabel = DeviceDiagnosticsCollector.formatMsOrUnknown(r.durationMs)
+                    val sizeLabel = DeviceDiagnosticsCollector.formatAudioSizeOrUnknown(r.audioBytes)
+                    val sentLabel = DeviceDiagnosticsCollector.formatBytesOrUnknown(r.uploadedBytes)
+                    val uploadLabel = DeviceDiagnosticsCollector.formatMsOrUnknown(r.uploadMs)
+                    val waitLabel = DeviceDiagnosticsCollector.formatMsOrUnknown(r.serverWaitMs)
+                    val speedLabel = DeviceDiagnosticsCollector.formatSpeedKBpsOrUnknown(r.speedKBps)
+                    val connLabel = DeviceDiagnosticsCollector.formatMsOrUnknown(r.connectMs)
+                    val netLabel = normalizeTransportLabel(r.netTransport)
+                    val cellPart = if (netLabel == "mobile") {
+                        " cell=${normalizeCellGenLabel(r.cellularGen)}"
+                    } else {
+                        ""
+                    }
+                    val barsLabel = DeviceDiagnosticsCollector.formatSignalBarsOrUnknown(r.signalBars)
+                    val upEstLabel = DeviceDiagnosticsCollector.formatKbpsOrUnknown(r.estUpKbps)
+                    val downEstLabel = DeviceDiagnosticsCollector.formatKbpsOrUnknown(r.estDownKbps)
+                    val inetLabel = r.internetWorking.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
+                    val airLabel = r.airplaneMode.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
                     appendLine(
-                        "[${idx + 1}] ${tsFormat.format(Date(t.timestampMs))} | ${t.actionType} | ${t.outcome} | " +
-                            "srcLen=${t.sourceLen} outLen=${t.resultLen} | ttft=${t.ttftMs}ms total=${t.totalMs}ms | " +
-                            "http=${t.httpCode} chunks=${t.chunkCount} finish=${t.finishReason}$detailPart"
-                    )
-                }
-            }
-
-            val onboardingCopy = synchronized(lock) { onboardingEventRing.toList() }
-            appendLine()
-            appendLine("--- ONBOARDING & KEY SETUP TELEMETRY (NEWEST FIRST, MAX $MAX_ONBOARDING_EVENTS) ---")
-            if (onboardingCopy.isEmpty()) {
-                appendLine("No onboarding key setup events recorded yet.")
-            } else {
-                onboardingCopy.forEachIndexed { idx, o ->
-                    val detailPart = if (o.detail.isNotBlank()) " | detail=${o.detail}" else ""
-                    appendLine(
-                        "[${idx + 1}] ${tsFormat.format(Date(o.timestampMs))} | ${o.stage} | ${o.outcome} | elapsed=${o.elapsedMs}ms$detailPart"
+                        "[${idx + 1}] ${tsFormat.format(Date(r.timestampMs))} | v=$vLabel | ${r.outcome} | " +
+                            "src=${r.triggerSource.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }} | dur=$durLabel | reason=${r.reason} | " +
+                            "audio=${r.audioSec}s size=$sizeLabel sent=$sentLabel | upload=$uploadLabel server_wait=$waitLabel speed=$speedLabel conn=$connLabel | " +
+                            "net=$netLabel$cellPart bars=$barsLabel up_estimate=$upEstLabel down_estimate=$downEstLabel inet=$inetLabel air=$airLabel http=${r.httpCode}"
                     )
                 }
             }
         }
     }
 
+    private fun appendSessionLine(
+        sb: StringBuilder,
+        talkNumber: Int,
+        e: DictationTelemetryEvent,
+        tsFormat: SimpleDateFormat,
+        audioRange: CombinedClipRange?
+    ) {
+        val mode = if (e.smartMode) "SMART" else "RAW"
+        val srcLabel = e.audioSource.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
+        val versionLabel = e.appVersion.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
+        val netType = normalizeTransportLabel(e.networkType)
+        val upKbps = e.estUpKbps ?: e.linkUpKbps.takeIf { it > 0 }
+        val cellPart = if (netType == "mobile") {
+            " cell=${normalizeCellGenLabel(e.cellularGen)}"
+        } else {
+            ""
+        }
+        val netBlock = "net[type=$netType$cellPart " +
+            "bars=${DeviceDiagnosticsCollector.formatSignalBarsOrUnknown(e.signalBars)} " +
+            "sig=${DeviceDiagnosticsCollector.formatDbmOrUnknown(e.signalStrengthDbm)} " +
+            "up_estimate=${DeviceDiagnosticsCollector.formatKbpsOrUnknown(upKbps)} " +
+            "down_estimate=${DeviceDiagnosticsCollector.formatKbpsOrUnknown(e.estDownKbps)} " +
+            "inet=${e.internetWorking.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }} " +
+            "air=${e.airplaneMode.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }} " +
+            "conn=${DeviceDiagnosticsCollector.formatMsOrUnknown(e.connectMs)}]"
+        val reconnTotal = maxOf(e.wsReconnects, e.netReconnectOk + e.netReconnectFail)
+        val netTalkBlock = "net_talk[drops=${e.netDropCount} back=${e.netReturnCount} " +
+            "offline=${e.netOfflineMs.coerceAtLeast(0L)}ms " +
+            "reconn=$reconnTotal(ok=${e.netReconnectOk},fail=${e.netReconnectFail}) " +
+            "late=${DeviceDiagnosticsCollector.formatPcmAudioAmount(e.lateAudioBytes)} " +
+            "lost=${DeviceDiagnosticsCollector.formatPcmAudioAmount(e.lostAudioBytes)}]"
+        val overflowYes = e.queueOverflowed || e.queueOverflowBytes > 0L
+        val overflowSecStr = String.format(Locale.US, "%.1fs", e.queueOverflowBytes.coerceAtLeast(0L) / 32_000.0)
+        val catchUpStr = "${e.catchUpSendMs.coerceAtLeast(0L)}ms"
+        val backupStatusStr = e.fullBackupStatus.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
+        val queueBackupBlock = "queue_backup[overflow=${if (overflowYes) "yes" else "no"}($overflowSecStr) " +
+            "catchup=$catchUpStr backup=$backupStatusStr]"
+        val triggerPart = if (e.possibleGap || (e.optionBTrigger.isNotBlank() && e.optionBTrigger != "none")) {
+            " trigger=${e.optionBTrigger.ifBlank { "none" }}"
+        } else {
+            ""
+        }
+        val wordCountPart = if (e.optionBLiveWordCount >= 0 || e.optionBOfflineWordCount >= 0) {
+            " live_word_count=${e.optionBLiveWordCount.coerceAtLeast(0)} " +
+                "offline_word_count=${e.optionBOfflineWordCount.coerceAtLeast(0)}"
+        } else {
+            ""
+        }
+        val recheckBlock = "recheck[pieces=${e.piecesJoined.coerceAtLeast(0)} " +
+            "frozen_pieces=${e.frozenPiecesCount.coerceAtLeast(0)} " +
+            "reconn_fail=${e.netReconnectFail.coerceAtLeast(0)} " +
+            "possible_gap=${if (e.possibleGap) "yes" else "no"} " +
+            "opt_b=${e.optionBUsed.ifBlank { "no" }}$triggerPart$wordCountPart]"
+        val netEventsSegment = if (e.netEvents.isNotEmpty()) {
+            val overflowSuffix = if (e.netEventsOverflow > 0) ", +${e.netEventsOverflow}more" else ""
+            " | net_events[${e.netEvents.joinToString(", ")}$overflowSuffix]"
+        } else {
+            ""
+        }
+        val audioAtSegment = if (audioRange != null) {
+            " | audio_at=${AccuracyAudioVault.formatAudioRange(audioRange.startMs, audioRange.endMs)}"
+        } else {
+            ""
+        }
+        val deliveryLabel = e.deliveryTarget.ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
+        val sockTimeoutLabel = if (e.socketTimedOut ||
+            e.reason == DictationFallbackReason.LIVE_TIMEOUT_WITH_PREVIEW ||
+            e.reason == DictationFallbackReason.LIVE_TIMEOUT_NO_PREVIEW
+        ) {
+            "yes"
+        } else {
+            "no"
+        }
+        val lastSpeechStr = if (e.lastSpeechMs >= 0L) String.format(Locale.US, "%.1fs", e.lastSpeechMs / 1000.0) else DeviceDiagnosticsCollector.UNKNOWN
+        val lastWordStr = if (e.lastWordMs >= 0L) String.format(Locale.US, "%.1fs", e.lastWordMs / 1000.0) else DeviceDiagnosticsCollector.UNKNOWN
+        val cutoffGapSegment = if (e.lastSpeechMs >= 0L && e.lastWordMs >= 0L && (e.lastSpeechMs - e.lastWordMs) >= 2_500L) {
+            String.format(Locale.US, " cutoff_gap=%.1fs", (e.lastSpeechMs - e.lastWordMs) / 1000.0)
+        } else {
+            ""
+        }
+        val accuracyBlock = "accuracy[delivery=$deliveryLabel sock_timeout=$sockTimeoutLabel last_speech=$lastSpeechStr last_word=$lastWordStr$cutoffGapSegment]"
+
+        val offlineDetail = if (e.batchBytes > 0 || e.batchMs > 0L || e.offlineUploadMs >= 0L || e.batchUploadedBytes > 0L || e.reason == DictationFallbackReason.MANUAL_RETRY_OFFLINE) {
+            val sizeLabel = DeviceDiagnosticsCollector.formatAudioSizeOrUnknown(e.batchBytes)
+            val sentLabel = DeviceDiagnosticsCollector.formatBytesOrUnknown(e.batchUploadedBytes)
+            val uploadLabel = DeviceDiagnosticsCollector.formatMsOrUnknown(e.offlineUploadMs)
+            val serverWaitLabel = DeviceDiagnosticsCollector.formatMsOrUnknown(e.offlineServerWaitMs)
+            val speedLabel = DeviceDiagnosticsCollector.formatSpeedKBpsOrUnknown(e.offlineSpeedKBps)
+            " | offline[wait=${e.liveMs}ms enc=${e.encodeMs}ms sent=$sentLabel upload=$uploadLabel server_wait=$serverWaitLabel total=${e.totalMs}ms size=$sizeLabel speed=$speedLabel]"
+        } else {
+            ""
+        }
+        sb.appendLine(
+            "[Talk #$talkNumber] ${tsFormat.format(Date(e.timestampMs))}$audioAtSegment | v=$versionLabel | ${e.outcome.name} | ${e.reason.name} | " +
+                "audio=${e.audioSec}s mode=$mode src=$srcLabel sock=${e.socketState} reconn=$reconnTotal preview=${if (e.hadPreview) 1 else 0} | " +
+                "$accuracyBlock | $netBlock | $netTalkBlock | $queueBackupBlock | $recheckBlock$netEventsSegment | " +
+                "tail=${e.tailMs}ms live=${e.liveMs}ms(budget=${e.liveTimeoutBudgetMs}ms) enc=${e.encodeMs}ms batch=${e.batchMs}ms total=${e.totalMs}ms | " +
+                "rms=${e.rmsMean}/${e.rmsMax} boost_rms=${e.boostedRmsMean}/${e.boostedRmsMax} | ws_q=${e.wsQueueAtEndBytes}->${e.wsQueueAtDoneBytes}B interim_age=${e.lastInterimAgeMs}ms post_end=${e.postEndFrames} | " +
+                "batch_http=${e.batchHttpCode}(try=${e.batchAttempts}) mime=${e.batchMime} bytes=${e.batchBytes}$offlineDetail"
+        )
+        if (e.rawHeardText.isNotBlank() || e.finalDeliveredText.isNotBlank()) {
+            val rawOut = e.rawHeardText.ifBlank { "(none)" }
+            val finalOut = e.finalDeliveredText.ifBlank { "(none)" }
+            sb.appendLine("  RAW: $rawOut")
+            sb.appendLine("  FINAL ($deliveryLabel): $finalOut")
+        }
+    }
+
+    /**
+     * Builds the 2-file export package inside `cache/diagnostics/`:
+     * 1. `rapcha_audio_<ts>.m4a` (all recorded talks combined chronologically with short pauses)
+     * 2. `rapcha_log_<ts>.txt` (clean Network + Accuracy log with exact `audio_at=MM:SS - MM:SS` ranges)
+     */
+    fun exportCombinedPackage(context: Context, nowMs: Long = System.currentTimeMillis()): CombinedExportPackage {
+        val dir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+        cleanupExportCache(context)
+        val fileTs = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
+        val audioDest = File(dir, "rapcha_audio_$fileTs.m4a")
+        val combinedAudio = AccuracyAudioVault.exportCombinedAudio(context, audioDest)
+        val rangeMap = combinedAudio?.clipRanges?.associateBy { it.sessionTimestampMs } ?: emptyMap()
+        val logFile = File(dir, "rapcha_log_$fileTs.txt")
+        logFile.writeText(buildReportText(context, nowMs, audioRangesBySession = rangeMap), Charsets.UTF_8)
+        return CombinedExportPackage(
+            logFile = logFile,
+            audioFile = combinedAudio?.audioFile,
+            clipCount = combinedAudio?.clipRanges?.size ?: 0,
+            totalAudioDurationMs = combinedAudio?.totalDurationMs ?: 0L
+        )
+    }
+
+    fun exportSingleTalkLogFile(
+        context: Context,
+        event: DictationTelemetryEvent,
+        nowMs: Long = System.currentTimeMillis()
+    ): File {
+        val dir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+        val fileTs = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(event.timestampMs.takeIf { it > 0L } ?: nowMs))
+        val tsFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        val text = buildString {
+            appendLine("=== RAPCHA SINGLE TALK ACCURACY REPORT ===")
+            appendLine("Exported: ${tsFormat.format(Date(nowMs))}")
+            appendLine("App: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}, ${BuildConfig.BUILD_TYPE})")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+            appendLine()
+            appendSessionLine(
+                sb = this,
+                talkNumber = 1,
+                e = event,
+                tsFormat = tsFormat,
+                audioRange = null
+            )
+        }
+        val file = File(dir, "rapcha_talk_$fileTs.txt")
+        file.writeText(text, Charsets.UTF_8)
+        return file
+    }
+
     fun writeReportToCacheFile(context: Context, nowMs: Long = System.currentTimeMillis()): File {
         val dir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
         cleanupExportCache(context)
         val fileTs = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
-        val file = File(dir, "rapcha_diagnostics_$fileTs.txt")
+        val file = File(dir, "rapcha_log_$fileTs.txt")
         file.writeText(buildReportText(context, nowMs), Charsets.UTF_8)
         return file
     }
 
     fun suggestedFileName(nowMs: Long = System.currentTimeMillis()): String {
         val fileTs = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
-        return "rapcha_diagnostics_$fileTs.txt"
+        return "rapcha_log_$fileTs.txt"
+    }
+
+    private fun normalizeTransportLabel(raw: String?): String {
+        return when (raw?.trim()?.lowercase(Locale.US)) {
+            "wifi" -> "wifi"
+            "mobile", "cellular" -> "mobile"
+            "ethernet" -> "ethernet"
+            "none" -> "none"
+            "other" -> "other"
+            "", "unknown", null -> DeviceDiagnosticsCollector.UNKNOWN
+            else -> raw.trim().lowercase(Locale.US)
+        }
+    }
+
+    private fun normalizeCellGenLabel(raw: String?): String {
+        return when (raw?.trim()?.uppercase(Locale.US)) {
+            "2G", "3G", "4G", "5G" -> raw.trim().uppercase(Locale.US)
+            else -> DeviceDiagnosticsCollector.UNKNOWN
+        }
     }
 
     private fun cleanupExportCache(context: Context) {
@@ -540,10 +1016,20 @@ object DictationTelemetryRepository {
         return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2L
     }
 
+    private fun JSONObject.optNullableInt(key: String): Int? =
+        if (has(key) && !isNull(key)) runCatching { optInt(key) }.getOrNull() else null
+
+    private fun JSONObject.optNullableFloat(key: String): Float? =
+        if (has(key) && !isNull(key)) {
+            runCatching { optDouble(key, Double.NaN).takeIf { it.isFinite() }?.toFloat() }.getOrNull()
+        } else {
+            null
+        }
+
     private fun loadLocked() {
         val sp = prefs ?: return
         val reasonCounts = linkedMapOf<DictationFallbackReason, Int>()
-        val rawReasons = sp.getString(KEY_REASON_COUNTS, null)
+        val rawReasons = runCatching { sp.getString(KEY_REASON_COUNTS, null) }.getOrNull()
         if (!rawReasons.isNullOrBlank()) {
             runCatching {
                 val obj = JSONObject(rawReasons)
@@ -560,7 +1046,7 @@ object DictationTelemetryRepository {
         }
 
         val events = mutableListOf<DictationTelemetryEvent>()
-        val rawEvents = sp.getString(KEY_EVENTS, null)
+        val rawEvents = runCatching { sp.getString(KEY_EVENTS, null) }.getOrNull()
         if (!rawEvents.isNullOrBlank()) {
             runCatching {
                 val arr = JSONArray(rawEvents)
@@ -572,6 +1058,23 @@ object DictationTelemetryRepository {
                     val reason = runCatching {
                         DictationFallbackReason.valueOf(o.optString("reason"))
                     }.getOrNull() ?: DictationFallbackReason.NONE_LIVE_OK
+                    val rawSpeed = if (o.has("speedKBps") && !o.isNull("speedKBps")) {
+                        o.optDouble("speedKBps", -1.0)
+                    } else {
+                        -1.0
+                    }
+                    val safeSpeed = if (rawSpeed.isFinite() && rawSpeed > 0.0) rawSpeed else -1.0
+                    val legacyLinkUp = o.optInt("linkUpKbps", 0)
+                    val parsedUp = o.optNullableInt("estUpKbps") ?: legacyLinkUp.takeIf { it > 0 }
+                    val netEventsList = buildList {
+                        val neArr = o.optJSONArray("netEv")
+                        if (neArr != null) {
+                            for (j in 0 until minOf(neArr.length(), MAX_NET_EVENTS_PER_SESSION)) {
+                                val item = neArr.optString(j, "").trim()
+                                if (item.isNotEmpty()) add(item.take(SessionNetworkTracker.MAX_EVENT_LEN))
+                            }
+                        }
+                    }
                     events.add(
                         DictationTelemetryEvent(
                             timestampMs = o.optLong("ts", 0L),
@@ -586,7 +1089,7 @@ object DictationTelemetryRepository {
                             batchMs = o.optLong("batchMs", 0L),
                             totalMs = o.optLong("totalMs", 0L),
                             hadPreview = o.optBoolean("preview", false),
-                            socketState = o.optString("sock", "unknown"),
+                            socketState = o.optString("sock", DeviceDiagnosticsCollector.UNKNOWN),
                             wsReconnects = o.optInt("reconn", 0),
                             rmsMean = o.optInt("rmsMean", 0),
                             rmsMax = o.optInt("rmsMax", 0),
@@ -594,75 +1097,121 @@ object DictationTelemetryRepository {
                             batchBytes = o.optInt("bytes", 0),
                             batchHttpCode = o.optInt("http", 0),
                             batchAttempts = o.optInt("tries", 0),
-                            networkType = o.optString("net", "UNKNOWN"),
+                            networkType = o.optString("net", DeviceDiagnosticsCollector.UNKNOWN),
                             wsQueueAtEndBytes = o.optLong("wsQEnd", 0L),
                             wsQueueAtDoneBytes = o.optLong("wsQDone", 0L),
                             lastInterimAgeMs = o.optLong("interimAgeMs", -1L),
                             postEndFrames = o.optString("postEnd", "none"),
                             boostedRmsMean = o.optInt("boostRmsMean", 0),
                             boostedRmsMax = o.optInt("boostRmsMax", 0),
-                            audioSource = o.optString("src", "MIC")
+                            audioSource = o.optString("src", "MIC"),
+                            offlineSpeedKBps = safeSpeed,
+                            linkUpKbps = legacyLinkUp,
+                            appVersion = o.optString("ver", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            offlineUploadMs = o.optLong("offUpMs", -1L),
+                            offlineServerWaitMs = o.optLong("offWaitMs", -1L),
+                            signalStrengthDbm = o.optNullableInt("sigDbm"),
+                            signalBars = o.optNullableInt("sigBars")?.takeIf { it in 0..4 },
+                            cellularGen = o.optString("cellGen", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            estUpKbps = parsedUp,
+                            estDownKbps = o.optNullableInt("estDownKbps"),
+                            internetWorking = o.optString("inet", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            airplaneMode = o.optString("air", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            connectMs = o.optLong("connMs", -1L),
+                            batchUploadedBytes = o.optLong("sentBytes", 0L).coerceAtLeast(0L),
+                            netDropCount = o.optInt("netDrops", 0).coerceAtLeast(0),
+                            netReturnCount = o.optInt("netBacks", 0).coerceAtLeast(0),
+                            netAirplaneEvents = o.optInt("netAirEv", 0).coerceAtLeast(0),
+                            netOfflineMs = o.optLong("netOffMs", 0L).coerceAtLeast(0L),
+                            netReconnectOk = o.optInt("reconnOk", 0).coerceAtLeast(0),
+                            netReconnectFail = o.optInt("reconnFail", 0).coerceAtLeast(0),
+                            lateAudioBytes = o.optLong("lateBytes", 0L).coerceAtLeast(0L),
+                            lostAudioBytes = o.optLong("lostBytes", 0L).coerceAtLeast(0L),
+                            netEvents = netEventsList,
+                            netEventsOverflow = o.optInt("netEvOv", 0).coerceAtLeast(0),
+                            thermalStart = o.optString("thermStart", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            thermalEnd = o.optString("thermEnd", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            batteryTempStartC = o.optNullableFloat("tempStartC"),
+                            batteryTempEndC = o.optNullableFloat("tempEndC"),
+                            batteryPctEnd = o.optNullableInt("battPct"),
+                            chargingEnd = o.optString("chg", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            afterEndMic = o.optString("aeMic", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            afterEndSocket = o.optString("aeSock", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            afterEndWakeLock = o.optString("aeWl", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            afterEndBubbleAnim = o.optString("aeAnim", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            queueOverflowed = o.optBoolean("qOv", false) || o.optLong("qOvB", 0L) > 0L,
+                            queueOverflowBytes = o.optLong("qOvB", 0L).coerceAtLeast(0L),
+                            catchUpSendMs = o.optLong("cuMs", 0L).coerceAtLeast(0L),
+                            fullBackupStatus = o.optString("bkSt", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            piecesJoined = o.optInt("pieces", 1).coerceAtLeast(0),
+                            frozenPiecesCount = o.optInt("frzPieces", 0).coerceAtLeast(0),
+                            possibleGap = o.optBoolean("posGap", false),
+                            optionBUsed = o.optString("optB", "no").ifBlank { "no" },
+                            optionBTrigger = o.optString("optBTrig", "none").ifBlank { "none" },
+                            optionBLiveWordCount = o.optInt("optBLiveW", -1),
+                            optionBOfflineWordCount = o.optInt("optBOffW", -1),
+                            rawHeardText = o.optString("rawTxt", ""),
+                            finalDeliveredText = o.optString("finTxt", ""),
+                            deliveryTarget = o.optString("deliv", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            socketTimedOut = o.optBoolean("sockTo", false),
+                            lastSpeechMs = o.optLong("lastSpMs", -1L),
+                            lastWordMs = o.optLong("lastWdMs", -1L)
                         )
                     )
                 }
             }
         }
 
-        glowStateRing.clear()
-        val rawGlows = sp.getString(KEY_GLOW_STATES, null)
-        if (!rawGlows.isNullOrBlank()) {
+        retryEventRing.clear()
+        val rawRetries = runCatching { sp.getString(KEY_RETRY_EVENTS, null) }.getOrNull()
+        if (!rawRetries.isNullOrBlank()) {
             runCatching {
-                val arr = JSONArray(rawGlows)
-                for (i in 0 until minOf(arr.length(), MAX_GLOW_STATES)) {
+                val arr = JSONArray(rawRetries)
+                for (i in 0 until minOf(arr.length(), MAX_RETRY_EVENTS)) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val stateName = o.optString("state", "")
-                    if (stateName.isNotEmpty()) {
-                        glowStateRing.addLast(
-                            GlowStateLogEntry(
-                                timestampMs = o.optLong("ts", 0L),
-                                state = stateName,
-                                level = o.optDouble("lvl", 0.0).toFloat(),
-                                noiseFloor = o.optDouble("floor", 0.0).toFloat()
-                            )
-                        )
+                    val rawSpeed = if (o.has("speedKBps") && !o.isNull("speedKBps")) {
+                        o.optDouble("speedKBps", -1.0)
+                    } else {
+                        -1.0
                     }
+                    retryEventRing.addLast(
+                        RetryTelemetryEvent(
+                            timestampMs = o.optLong("ts", 0L),
+                            appVersion = o.optString("ver", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            triggerSource = o.optString("src", DeviceDiagnosticsCollector.UNKNOWN),
+                            durationMs = o.optLong("durMs", -1L),
+                            outcome = o.optString("outcome", "failed"),
+                            reason = o.optString("reason", DeviceDiagnosticsCollector.UNKNOWN),
+                            audioSec = o.optInt("audioSec", 0),
+                            audioBytes = o.optInt("bytes", 0),
+                            uploadedBytes = o.optLong("sentBytes", 0L).coerceAtLeast(0L),
+                            uploadMs = o.optLong("upMs", -1L),
+                            serverWaitMs = o.optLong("waitMs", -1L),
+                            speedKBps = if (rawSpeed.isFinite() && rawSpeed > 0.0) rawSpeed else -1.0,
+                            connectMs = o.optLong("connMs", -1L),
+                            netTransport = o.optString("net", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            signalBars = o.optNullableInt("sigBars")?.takeIf { it in 0..4 },
+                            cellularGen = o.optString("cellGen", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            estUpKbps = o.optNullableInt("estUpKbps"),
+                            estDownKbps = o.optNullableInt("estDownKbps"),
+                            internetWorking = o.optString("inet", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            airplaneMode = o.optString("air", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN },
+                            httpCode = o.optInt("http", 0)
+                        )
+                    )
                 }
             }
         }
 
-        glowHeartbeatRing.clear()
-        val rawHeartbeats = sp.getString(KEY_GLOW_HEARTBEATS, null)
-        if (!rawHeartbeats.isNullOrBlank()) {
+        // Purge legacy glow keys from SharedPreferences so low-end storage stays lean.
+        if (sp.contains(KEY_GLOW_STATES) || sp.contains(KEY_GLOW_HEARTBEATS)) {
             runCatching {
-                val arr = JSONArray(rawHeartbeats)
-                for (i in 0 until minOf(arr.length(), MAX_GLOW_HEARTBEATS)) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val stateName = o.optString("state", "")
-                    if (stateName.isNotEmpty()) {
-                        glowHeartbeatRing.addLast(
-                            GlowHeartbeatLogEntry(
-                                timestampMs = o.optLong("ts", 0L),
-                                state = stateName,
-                                level = o.optDouble("lvl", 0.0).toFloat(),
-                                noiseFloorDb = o.optDouble("floor", 0.0).toFloat(),
-                                energy = o.optDouble("energy", 0.0).toFloat(),
-                                frameCount = o.optLong("frames", 0L),
-                                minH5s = o.optDouble("minH", 0.0).toFloat(),
-                                maxH5s = o.optDouble("maxH", 0.0).toFloat(),
-                                frozen = o.optBoolean("frozen", false),
-                                levelDb = o.optDouble("lvlDb", -96.0).toFloat(),
-                                timeSinceStartSec = o.optDouble("tStart", 0.0).toFloat(),
-                                firstReactionLatencyMs = o.optLong("firstReactMs", -1L),
-                                fpsMode = o.optString("fps", "")
-                            )
-                        )
-                    }
-                }
+                sp.edit().remove(KEY_GLOW_STATES).remove(KEY_GLOW_HEARTBEATS).apply()
             }
         }
 
         telescopeEventRing.clear()
-        val rawTelescope = sp.getString(KEY_TELESCOPE_EVENTS, null)
+        val rawTelescope = runCatching { sp.getString(KEY_TELESCOPE_EVENTS, null) }.getOrNull()
         if (!rawTelescope.isNullOrBlank()) {
             runCatching {
                 val arr = JSONArray(rawTelescope)
@@ -674,7 +1223,7 @@ object DictationTelemetryRepository {
                             TelescopeTelemetryEvent(
                                 timestampMs = o.optLong("ts", 0L),
                                 actionType = action,
-                                outcome = o.optString("outcome", "UNKNOWN"),
+                                outcome = o.optString("outcome", DeviceDiagnosticsCollector.UNKNOWN),
                                 sourceLen = o.optInt("srcLen", 0),
                                 resultLen = o.optInt("outLen", 0),
                                 ttftMs = o.optLong("ttftMs", -1L),
@@ -682,7 +1231,8 @@ object DictationTelemetryRepository {
                                 httpCode = o.optInt("http", 0),
                                 chunkCount = o.optInt("chunks", 0),
                                 finishReason = o.optString("finish", "NONE"),
-                                detail = o.optString("detail", "")
+                                detail = o.optString("detail", ""),
+                                appVersion = o.optString("ver", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
                             )
                         )
                     }
@@ -691,7 +1241,7 @@ object DictationTelemetryRepository {
         }
 
         onboardingEventRing.clear()
-        val rawOnboarding = sp.getString(KEY_ONBOARDING_EVENTS, null)
+        val rawOnboarding = runCatching { sp.getString(KEY_ONBOARDING_EVENTS, null) }.getOrNull()
         if (!rawOnboarding.isNullOrBlank()) {
             runCatching {
                 val arr = JSONArray(rawOnboarding)
@@ -705,7 +1255,8 @@ object DictationTelemetryRepository {
                                 stage = stage,
                                 outcome = o.optString("outcome", "INFO"),
                                 elapsedMs = o.optLong("elapsedMs", 0L),
-                                detail = o.optString("detail", "")
+                                detail = o.optString("detail", ""),
+                                appVersion = o.optString("ver", "").ifBlank { DeviceDiagnosticsCollector.UNKNOWN }
                             )
                         )
                     }
@@ -714,67 +1265,60 @@ object DictationTelemetryRepository {
         }
 
         _snapshot.value = DictationTelemetrySnapshot(
-            totalSessions = sp.getInt(KEY_TOTAL, 0),
-            liveOkCount = sp.getInt(KEY_LIVE_OK, 0),
-            batchFallbackCount = sp.getInt(KEY_BATCH_FALLBACK, 0),
-            emergencyInterimCount = sp.getInt(KEY_EMERGENCY_INTERIM, 0),
-            silentSkippedCount = sp.getInt(KEY_SILENT_SKIPPED, 0),
-            emptyResultCount = sp.getInt(KEY_EMPTY_RESULT, 0),
-            cancelledCount = sp.getInt(KEY_CANCELLED, 0),
+            totalSessions = runCatching { sp.getInt(KEY_TOTAL, 0) }.getOrDefault(0),
+            liveOkCount = runCatching { sp.getInt(KEY_LIVE_OK, 0) }.getOrDefault(0),
+            batchFallbackCount = runCatching { sp.getInt(KEY_BATCH_FALLBACK, 0) }.getOrDefault(0),
+            emergencyInterimCount = runCatching { sp.getInt(KEY_EMERGENCY_INTERIM, 0) }.getOrDefault(0),
+            silentSkippedCount = runCatching { sp.getInt(KEY_SILENT_SKIPPED, 0) }.getOrDefault(0),
+            emptyResultCount = runCatching { sp.getInt(KEY_EMPTY_RESULT, 0) }.getOrDefault(0),
+            cancelledCount = runCatching { sp.getInt(KEY_CANCELLED, 0) }.getOrDefault(0),
             reasonCounts = reasonCounts,
             recentEvents = events,
-            lastUpdatedMs = sp.getLong(KEY_LAST_UPDATED, 0L)
+            lastUpdatedMs = runCatching { sp.getLong(KEY_LAST_UPDATED, 0L) }.getOrDefault(0L)
         )
     }
 
-    private fun persistGlowStatesLocked() {
-        val sp = prefs ?: return
+    private fun persistRetryEventsToPrefs(sp: SharedPreferences, items: List<RetryTelemetryEvent>) {
         val arr = JSONArray()
-        glowStateRing.take(MAX_GLOW_STATES).forEach { g ->
+        items.take(MAX_RETRY_EVENTS).forEach { r ->
             arr.put(
                 JSONObject().apply {
-                    put("ts", g.timestampMs)
-                    put("state", g.state)
-                    put("lvl", g.level.toDouble())
-                    put("floor", g.noiseFloor.toDouble())
+                    put("ts", r.timestampMs)
+                    put("ver", r.appVersion)
+                    put("src", r.triggerSource)
+                    put("durMs", r.durationMs)
+                    put("outcome", r.outcome)
+                    put("reason", r.reason)
+                    put("audioSec", r.audioSec)
+                    put("bytes", r.audioBytes)
+                    if (r.uploadedBytes > 0L) put("sentBytes", r.uploadedBytes)
+                    put("upMs", r.uploadMs)
+                    put("waitMs", r.serverWaitMs)
+                    put("speedKBps", r.speedKBps)
+                    put("connMs", r.connectMs)
+                    put("net", r.netTransport)
+                    if (r.signalBars != null && r.signalBars in 0..4) put("sigBars", r.signalBars)
+                    if (r.cellularGen != DeviceDiagnosticsCollector.UNKNOWN && r.cellularGen != "none") {
+                        put("cellGen", r.cellularGen)
+                    }
+                    if (r.estUpKbps != null && r.estUpKbps > 0) put("estUpKbps", r.estUpKbps)
+                    if (r.estDownKbps != null && r.estDownKbps > 0) put("estDownKbps", r.estDownKbps)
+                    put("inet", r.internetWorking)
+                    if (r.airplaneMode != DeviceDiagnosticsCollector.UNKNOWN) put("air", r.airplaneMode)
+                    put("http", r.httpCode)
                 }
             )
         }
-        sp.edit().putString(KEY_GLOW_STATES, arr.toString()).apply()
+        sp.edit().putString(KEY_RETRY_EVENTS, arr.toString()).apply()
     }
 
-    private fun persistGlowHeartbeatsLocked() {
-        val sp = prefs ?: return
+    private fun persistTelescopeEventsToPrefs(sp: SharedPreferences, items: List<TelescopeTelemetryEvent>) {
         val arr = JSONArray()
-        glowHeartbeatRing.take(MAX_GLOW_HEARTBEATS).forEach { hb ->
-            arr.put(
-                JSONObject().apply {
-                    put("ts", hb.timestampMs)
-                    put("state", hb.state)
-                    put("lvl", hb.level.toDouble())
-                    put("floor", hb.noiseFloorDb.toDouble())
-                    put("energy", hb.energy.toDouble())
-                    put("frames", hb.frameCount)
-                    put("minH", hb.minH5s.toDouble())
-                    put("maxH", hb.maxH5s.toDouble())
-                    put("frozen", hb.frozen)
-                    put("lvlDb", hb.levelDb.toDouble())
-                    put("tStart", hb.timeSinceStartSec.toDouble())
-                    put("firstReactMs", hb.firstReactionLatencyMs)
-                    put("fps", hb.fpsMode)
-                }
-            )
-        }
-        sp.edit().putString(KEY_GLOW_HEARTBEATS, arr.toString()).apply()
-    }
-
-    private fun persistTelescopeEventsLocked() {
-        val sp = prefs ?: return
-        val arr = JSONArray()
-        telescopeEventRing.take(MAX_TELESCOPE_EVENTS).forEach { t ->
+        items.take(MAX_TELESCOPE_EVENTS).forEach { t ->
             arr.put(
                 JSONObject().apply {
                     put("ts", t.timestampMs)
+                    put("ver", t.appVersion)
                     put("action", t.actionType)
                     put("outcome", t.outcome)
                     put("srcLen", t.sourceLen)
@@ -791,13 +1335,13 @@ object DictationTelemetryRepository {
         sp.edit().putString(KEY_TELESCOPE_EVENTS, arr.toString()).apply()
     }
 
-    private fun persistOnboardingEventsLocked() {
-        val sp = prefs ?: return
+    private fun persistOnboardingEventsToPrefs(sp: SharedPreferences, items: List<OnboardingTelemetryEvent>) {
         val arr = JSONArray()
-        onboardingEventRing.take(MAX_ONBOARDING_EVENTS).forEach { o ->
+        items.take(MAX_ONBOARDING_EVENTS).forEach { o ->
             arr.put(
                 JSONObject().apply {
                     put("ts", o.timestampMs)
+                    put("ver", o.appVersion)
                     put("stage", o.stage)
                     put("outcome", o.outcome)
                     put("elapsedMs", o.elapsedMs)
@@ -808,9 +1352,7 @@ object DictationTelemetryRepository {
         sp.edit().putString(KEY_ONBOARDING_EVENTS, arr.toString()).apply()
     }
 
-    private fun persistAndEmitLocked(snapshot: DictationTelemetrySnapshot) {
-        _snapshot.value = snapshot
-        val sp = prefs ?: return
+    private fun persistSnapshotToPrefs(sp: SharedPreferences, snapshot: DictationTelemetrySnapshot) {
         val reasonObj = JSONObject()
         snapshot.reasonCounts.forEach { (k, v) -> reasonObj.put(k.name, v) }
 
@@ -819,6 +1361,7 @@ object DictationTelemetryRepository {
             eventsArr.put(
                 JSONObject().apply {
                     put("ts", e.timestampMs)
+                    put("ver", e.appVersion)
                     put("outcome", e.outcome.name)
                     put("reason", e.reason.name)
                     put("audioSec", e.audioSec)
@@ -846,6 +1389,64 @@ object DictationTelemetryRepository {
                     put("boostRmsMean", e.boostedRmsMean)
                     put("boostRmsMax", e.boostedRmsMax)
                     put("src", e.audioSource)
+                    put("speedKBps", e.offlineSpeedKBps)
+                    put("linkUpKbps", e.linkUpKbps)
+                    put("offUpMs", e.offlineUploadMs)
+                    put("offWaitMs", e.offlineServerWaitMs)
+                    if (e.signalStrengthDbm != null) put("sigDbm", e.signalStrengthDbm)
+                    if (e.signalBars != null && e.signalBars in 0..4) put("sigBars", e.signalBars)
+                    if (e.cellularGen != DeviceDiagnosticsCollector.UNKNOWN && e.cellularGen != "none") {
+                        put("cellGen", e.cellularGen)
+                    }
+                    if (e.estUpKbps != null) put("estUpKbps", e.estUpKbps)
+                    if (e.estDownKbps != null) put("estDownKbps", e.estDownKbps)
+                    put("inet", e.internetWorking)
+                    if (e.airplaneMode != DeviceDiagnosticsCollector.UNKNOWN) put("air", e.airplaneMode)
+                    put("connMs", e.connectMs)
+                    if (e.batchUploadedBytes > 0L) put("sentBytes", e.batchUploadedBytes)
+                    if (e.netDropCount > 0) put("netDrops", e.netDropCount)
+                    if (e.netReturnCount > 0) put("netBacks", e.netReturnCount)
+                    if (e.netAirplaneEvents > 0) put("netAirEv", e.netAirplaneEvents)
+                    if (e.netOfflineMs > 0L) put("netOffMs", e.netOfflineMs)
+                    if (e.netReconnectOk > 0) put("reconnOk", e.netReconnectOk)
+                    if (e.netReconnectFail > 0) put("reconnFail", e.netReconnectFail)
+                    if (e.lateAudioBytes > 0L) put("lateBytes", e.lateAudioBytes)
+                    if (e.lostAudioBytes > 0L) put("lostBytes", e.lostAudioBytes)
+                    if (e.netEvents.isNotEmpty()) {
+                        val neArr = JSONArray()
+                        e.netEvents.take(MAX_NET_EVENTS_PER_SESSION).forEach {
+                            neArr.put(it.take(SessionNetworkTracker.MAX_EVENT_LEN))
+                        }
+                        put("netEv", neArr)
+                    }
+                    if (e.netEventsOverflow > 0) put("netEvOv", e.netEventsOverflow)
+                    put("thermStart", e.thermalStart)
+                    put("thermEnd", e.thermalEnd)
+                    if (e.batteryTempStartC != null) put("tempStartC", e.batteryTempStartC.toDouble())
+                    if (e.batteryTempEndC != null) put("tempEndC", e.batteryTempEndC.toDouble())
+                    if (e.batteryPctEnd != null) put("battPct", e.batteryPctEnd)
+                    put("chg", e.chargingEnd)
+                    put("aeMic", e.afterEndMic)
+                    put("aeSock", e.afterEndSocket)
+                    put("aeWl", e.afterEndWakeLock)
+                    put("aeAnim", e.afterEndBubbleAnim)
+                    if (e.queueOverflowed || e.queueOverflowBytes > 0L) put("qOv", true)
+                    if (e.queueOverflowBytes > 0L) put("qOvB", e.queueOverflowBytes)
+                    if (e.catchUpSendMs > 0L) put("cuMs", e.catchUpSendMs)
+                    if (e.fullBackupStatus != DeviceDiagnosticsCollector.UNKNOWN) put("bkSt", e.fullBackupStatus)
+                    if (e.piecesJoined != 1) put("pieces", e.piecesJoined.coerceAtLeast(0))
+                    if (e.frozenPiecesCount > 0) put("frzPieces", e.frozenPiecesCount)
+                    if (e.possibleGap) put("posGap", true)
+                    if (e.optionBUsed != "no") put("optB", e.optionBUsed)
+                    if (e.optionBTrigger != "none") put("optBTrig", e.optionBTrigger)
+                    if (e.optionBLiveWordCount >= 0) put("optBLiveW", e.optionBLiveWordCount)
+                    if (e.optionBOfflineWordCount >= 0) put("optBOffW", e.optionBOfflineWordCount)
+                    if (e.rawHeardText.isNotBlank()) put("rawTxt", sanitizeTranscriptForLog(e.rawHeardText))
+                    if (e.finalDeliveredText.isNotBlank()) put("finTxt", sanitizeTranscriptForLog(e.finalDeliveredText))
+                    if (e.deliveryTarget != DeviceDiagnosticsCollector.UNKNOWN) put("deliv", e.deliveryTarget)
+                    if (e.socketTimedOut) put("sockTo", true)
+                    if (e.lastSpeechMs >= 0L) put("lastSpMs", e.lastSpeechMs)
+                    if (e.lastWordMs >= 0L) put("lastWdMs", e.lastWordMs)
                 }
             )
         }

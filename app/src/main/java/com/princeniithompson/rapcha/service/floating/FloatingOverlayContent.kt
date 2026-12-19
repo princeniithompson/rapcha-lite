@@ -47,6 +47,7 @@ internal fun compactPillLabel(finishing: Boolean, networkProblem: Boolean): Stri
 fun FloatingOverlayContent(
     recording: Boolean,
     pendingFinalizing: Boolean,
+    recheckingRoughTalk: Boolean = false,
     finishSignal: PixelGlowFinishSignal = PixelGlowFinishSignal(),
     onFinishExitComplete: () -> Unit = {},
     isExpanded: Boolean,
@@ -139,6 +140,7 @@ fun FloatingOverlayContent(
                                     isDockedAboveKeyboard = isDockedAboveKeyboard,
                                     isRecording = recording,
                                     isPendingFinalizing = pendingFinalizing,
+                                    isRecheckingRoughTalk = recheckingRoughTalk,
                                     finishSignal = finishSignal,
                                     onFinishExitComplete = onFinishExitComplete,
                                     lowPower = lowPower,

@@ -202,9 +202,9 @@ class DictationDeduplicationAndLatencyTest {
     }
 
     @Test
-    fun `pcm streaming chunk size is 50ms with 15 second reconnect queue`() {
+    fun `pcm streaming chunk size is 50ms with 60 second reconnect queue`() {
         assertEquals(1600, AudioRecorder.CHUNK_SIZE_BYTES)
-        assertEquals(300, FloatingDictationSessionManager.MAX_AUDIO_QUEUE_CHUNKS)
+        assertEquals(1200, FloatingDictationSessionManager.MAX_AUDIO_QUEUE_CHUNKS)
     }
 
     @Test

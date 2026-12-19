@@ -60,7 +60,12 @@ class GeminiLiveWebSocketClient(
     private val onPieceCommitted: (String) -> Unit = {},
     private val onGoAway: (Long?) -> Unit = {},
     private val onAudiblePause: () -> Unit = {},
-    private val isNetworkAvailable: (() -> Boolean)? = null
+    private val isNetworkAvailable: (() -> Boolean)? = null,
+    private val onNetReconnectEvent: (event: String, detail: String) -> Unit = { _, _ -> },
+    private val onUnexpectedDisconnect: () -> Unit = {},
+    private val onUnexpectedDisconnectDetailed: ((socketReceivedText: Boolean, pieceFrozen: Boolean) -> Unit)? = null,
+    private val onConfirmedTextReceived: () -> Unit = {},
+    private val onSeamWordsDeduplicated: (Int) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "GeminiLiveWS"
@@ -172,11 +177,20 @@ class GeminiLiveWebSocketClient(
          */
         const val MAX_LIVE_FINALIZE_TOTAL_MS = 14_000L
         /**
-         * When a local backup exists, outbound audio has drained, and ZERO server frames arrive after
-         * `activityEnd`, fail over to batch sooner instead of sitting dead for the full 8.5s-11.5s budget.
+         * If Live delivers no new text for this long after Complete (`activityEnd`) while a local
+         * backup exists, fail over to the offline module instead of waiting out the full finalize
+         * budget. SMART mode gets a wider 5.0s window because SMART pauses briefly to polish final
+         * punctuation and formatting after streaming rough interims.
          */
-        const val POST_END_SILENT_STALL_SHORT_MS = 5_000L
-        const val POST_END_SILENT_STALL_LONG_MS = 6_500L
+        const val POST_END_STALL_NO_NEW_TEXT_MS = 2_000L
+        const val POST_END_STALL_SMART_MS = 5_000L
+
+        fun postEndStallTimeoutMs(smartMode: Boolean): Long =
+            if (smartMode) POST_END_STALL_SMART_MS else POST_END_STALL_NO_NEW_TEXT_MS
+
+        /** Legacy silent-stall constants kept for binary/source compatibility. */
+        const val POST_END_SILENT_STALL_SHORT_MS = POST_END_STALL_NO_NEW_TEXT_MS
+        const val POST_END_SILENT_STALL_LONG_MS = POST_END_STALL_NO_NEW_TEXT_MS
         const val GO_AWAY_FINALIZE_THRESHOLD_MS = 45_000L
 
         /**
@@ -303,6 +317,14 @@ class GeminiLiveWebSocketClient(
     val activeSessionExists: Boolean
         get() = webSocket != null
 
+    /** Read-only check for post-session diagnostics: true if a main or companion socket is still open. */
+    val isSocketStillOpen: Boolean
+        get() = webSocket != null || companionSocket != null
+
+    /** Exact TCP+TLS+HTTP-101 connect handshake time for this session in ms, or -1 if never connected. */
+    @Volatile var lastConnectMs: Long = -1L
+        private set
+
     /** True when the Live socket is open, set up, and ready to accept activityEnd immediately. */
     val isLiveStreamHealthyForFinalize: Boolean
         get() = webSocket != null &&
@@ -338,6 +360,12 @@ class GeminiLiveWebSocketClient(
         get() = sessionReconnectCount.get()
 
     private val sessionReconnectCount = AtomicInteger(0)
+    private val telemetryReconnectCounter = AtomicInteger(0)
+    @Volatile private var reconnectInFlight: Boolean = false
+    @Volatile var heldAudioFlushedBytes: Long = 0L
+        private set
+    @Volatile var heldAudioDiscardedBytes: Long = 0L
+        private set
     @Volatile var wasDisconnectedDuringFinalize: Boolean = false
         private set
     @Volatile var lastPieceDroppedAsNearSilent: Boolean = false
@@ -355,7 +383,44 @@ class GeminiLiveWebSocketClient(
         private set
     @Volatile private var activityEndSentAtMs: Long = 0L
     @Volatile private var lastPostEndInterimAtMs: Long = 0L
+    @Volatile private var lastPostEndTextSnapshot: String = ""
+    @Volatile private var hasLocalBackupForFinalize: Boolean = false
+    @Volatile var stalledNoNewTextAfterEnd: Boolean = false
+        private set
     @Volatile private var activeFinalizeHardCapMs: Long = MAX_LIVE_FINALIZE_TOTAL_MS
+    @Volatile private var catchUpInProgress: Boolean = false
+    @Volatile private var lastCatchUpActivityAtMs: Long = 0L
+    @Volatile private var lastObservedStallQueueBytes: Long = 0L
+    @Volatile private var socketReceivedTextSinceConnect: Boolean = false
+    @Volatile private var replaySeamActive: Boolean = false
+    @Volatile var frozenPiecesCount: Int = 0
+        private set
+    val committedPiecesCount: Int
+        get() = committedPieces
+
+    /** Current outbound OkHttp WebSocket queue size in bytes (0 if closed or unavailable). */
+    val currentOutboundQueueBytes: Long
+        get() = runCatching { webSocket?.queueSize() ?: 0L }.getOrDefault(0L)
+
+    /**
+     * Marks whether queued post-reconnect catch-up audio is currently being streamed to Live.
+     * While Live is catching up after a reconnect, the post-end stall timer resets so slow
+     * catch-up does not falsely trigger an offline fallback.
+     */
+    fun setCatchUpInProgress(active: Boolean) {
+        val changed = catchUpInProgress != active
+        catchUpInProgress = active
+        if (active || changed) {
+            lastCatchUpActivityAtMs = clock()
+            resetPostEndStallTimerIfFinalizing()
+        }
+    }
+
+    /** Signals live catch-up audio progress after a reconnect so the stall timer resets cleanly. */
+    fun notifyCatchUpProgress() {
+        lastCatchUpActivityAtMs = clock()
+        resetPostEndStallTimerIfFinalizing()
+    }
     private val liveFinalizeGraceUsedInSession = AtomicBoolean(false)
     val liveFinalizeGraceExtended: Boolean
         get() = liveFinalizeGraceUsedInSession.get()
@@ -559,6 +624,7 @@ class GeminiLiveWebSocketClient(
 
                 socketOpened.set(true)
                 val handshakeMs = (clock() - handshakeStartedMs).coerceAtLeast(0L)
+                lastConnectMs = handshakeMs
                 val netTag = ""
                 val currentLiveCount = activeSocketCount.incrementAndGet()
                 socketsOpened += 1
@@ -571,6 +637,7 @@ class GeminiLiveWebSocketClient(
                     )
                 }
                 activeTurnText.clear()
+                socketReceivedTextSinceConnect = false
                 if (!activityEnded.get()) {
                     activityStarted.set(false)
                 }
@@ -628,6 +695,7 @@ class GeminiLiveWebSocketClient(
                         DiagnosticType.SOCKET_CLOSE,
                         "connection_age_ms=${planner.connectionAge(clock())} remote=yes code=$code reason=${reasonDetail.replace(' ', '_').take(80)} $netTag"
                     )
+                    runCatching { onNetReconnectEvent("sock_drop", "close_$code") }
                     handleDisconnectOrFailure("WebSocket closed (code: $code, reason: $reasonDetail)", null)
                 }
             }
@@ -676,6 +744,12 @@ class GeminiLiveWebSocketClient(
                 }
 
                 Log.w(TAG, "[ConnectionState] FAILURE detected: $errorDetails", t)
+                val dropTag = if (httpCode > 0) "http_$httpCode" else t.javaClass.simpleName
+                if (reconnectInFlight) {
+                    runCatching { onNetReconnectEvent("reconn_fail", dropTag) }
+                } else {
+                    runCatching { onNetReconnectEvent("sock_drop", dropTag) }
+                }
                 handleDisconnectOrFailure(errorDetails, t, httpCode)
             }
         })
@@ -717,6 +791,11 @@ class GeminiLiveWebSocketClient(
                 DiagnosticType.NET_FAILURE,
                 "stage=stage1_ws_watchdog phase=$phase attempt=${reconnectAttempts.get()} elapsed_ms=$elapsedMs session_active=${isSessionActive()} reason=connect_or_setup_timeout"
             )
+            if (reconnectInFlight) {
+                runCatching { onNetReconnectEvent("reconn_fail", "watchdog_$phase") }
+            } else {
+                runCatching { onNetReconnectEvent("sock_drop", "watchdog_$phase") }
+            }
             handleDisconnectOrFailure(
                 "WebSocket $phase handshake timed out after ${CONNECT_SETUP_WATCHDOG_MS}ms",
                 null
@@ -766,8 +845,30 @@ class GeminiLiveWebSocketClient(
             mainHandler.post { completePieceSplit(orphan, timedOut = true) }
             return
         }
-        if (!activityEnded.get() && !sessionFinalizing.get()) {
-            preserveOpenPiece()
+        val wasEstablishedStream = isSetupComplete.get()
+        val receivedTextOnThisSocket = socketReceivedTextSinceConnect
+        if (!activityEnded.get() && !sessionFinalizing.get() && !isExplicitlyClosed.get()) {
+            // Mark socket unready immediately so incoming mic chunks queue behind the drop replay.
+            isSetupComplete.set(false)
+            // Option (a): do NOT freeze an empty or half preview if this socket broke before
+            // returning any text; disk rollback will re-send from the last confirmed text point.
+            val frozePiece = if (receivedTextOnThisSocket) {
+                preserveOpenPiece()
+            } else {
+                lastInterimText = ""
+                false
+            }
+            if (wasEstablishedStream) {
+                replaySeamActive = true
+                runCatching { onUnexpectedDisconnect() }
+                runCatching { onUnexpectedDisconnectDetailed?.invoke(receivedTextOnThisSocket, frozePiece) }
+            }
+        } else if (!activityEnded.get() && !sessionFinalizing.get()) {
+            if (receivedTextOnThisSocket) {
+                preserveOpenPiece()
+            } else {
+                lastInterimText = ""
+            }
         }
         if (isExplicitlyClosed.get()) {
             isConnectingGuard.set(false)
@@ -810,6 +911,9 @@ class GeminiLiveWebSocketClient(
                 }
                 if (isNetworkAvailable?.invoke() == true) {
                     waitingForNetwork = false
+                    reconnectInFlight = true
+                    val n = telemetryReconnectCounter.incrementAndGet()
+                    runCatching { onNetReconnectEvent("reconn_start", "$n:recheck") }
                     connectInternal()
                 } else {
                     // Gently recheck in case a network callback was missed.
@@ -846,6 +950,9 @@ class GeminiLiveWebSocketClient(
             notifyStateChanged(ConnectionState.Connecting)
 
             cancelPendingReconnect()
+            reconnectInFlight = true
+            val telemetryAttempt = telemetryReconnectCounter.incrementAndGet()
+            runCatching { onNetReconnectEvent("reconn_start", "$telemetryAttempt:backoff") }
             val runnable = Runnable {
                 if (!isExplicitlyClosed.get() && isSessionActive()) {
                     connectInternal()
@@ -859,6 +966,8 @@ class GeminiLiveWebSocketClient(
         }
 
         // Retries exhausted or non-retryable fatal error
+        reconnectInFlight = false
+        runCatching { onNetReconnectEvent("reconn_fail", "exhausted") }
         isConnectingGuard.set(false)
         lastApiKey = ""
         val timeStr = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
@@ -882,9 +991,15 @@ class GeminiLiveWebSocketClient(
             if (json.has("setupComplete")) {
                 cancelConnectSetupWatchdog()
                 isSetupComplete.set(true)
-                val wasReconnecting = reconnectAttempts.get() > 0
+                val wasReconnecting = reconnectAttempts.get() > 0 || reconnectInFlight
                 val attemptsUsed = reconnectAttempts.get()
                 reconnectAttempts.set(0)
+                if (wasReconnecting) {
+                    reconnectInFlight = false
+                    lastCatchUpActivityAtMs = clock()
+                    resetPostEndStallTimerIfFinalizing()
+                    runCatching { onNetReconnectEvent("reconn_ok", lastConnectMs.toString()) }
+                }
                 Log.i(TAG, "[ConnectionState] STREAMING: setupComplete acknowledged by Gemini Live server!")
                 val timeStr = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
                 val ackMsg = if (wasReconnecting) {
@@ -944,7 +1059,6 @@ class GeminiLiveWebSocketClient(
                     else -> "other"
                 }
                 postEndFrameCount.incrementAndGet()
-                cancelPostEndSilentStallTimer()
                 recordPostEndFrameTag(frameTag)
             }
 
@@ -1003,6 +1117,9 @@ class GeminiLiveWebSocketClient(
                     if (currentTurn.isNotEmpty()) {
                         onLog(LogLevel.RECEIVED, TAG, "Live Text: ${TranscriptPrivacy.summary(currentTurn)}", null)
                         notifyInterimTranscription(currentTurn)
+                        if (activityEnded.get() && sessionFinalizing.get() && !endpointSettled.get()) {
+                            onPostEndTextCandidate(currentTurn)
+                        }
                     }
                 }
 
@@ -1014,11 +1131,8 @@ class GeminiLiveWebSocketClient(
                 if (interimText.isNotEmpty()) {
                     onLog(LogLevel.RECEIVED, TAG, "Interim: ${TranscriptPrivacy.summary(interimText)}", null)
                     noteLiveTranscription(interimText)
-                    if (activityEnded.get() && sessionFinalizing.get()) {
-                        lastPostEndInterimAtMs = clock()
-                        // Server is actively emitting words after activityEnd; cancel any scEmpty short-circuit.
-                        cancelScEmptyGraceTimer()
-                        cancelPostEndSilentStallTimer()
+                    if (activityEnded.get() && sessionFinalizing.get() && !endpointSettled.get()) {
+                        onPostEndTextCandidate(interimText)
                     }
                 }
 
@@ -1081,9 +1195,9 @@ class GeminiLiveWebSocketClient(
      * Past 2:30 of piece audio the chunk may be held locally while this piece
      * is finalized, then flushed into the next activity.
      */
-    fun sendAudioChunk(pcmChunk: ByteArray): Boolean {
+    fun sendAudioChunk(pcmChunk: ByteArray, preBoosted: Boolean = false): Boolean {
         if (flushing.get()) {
-            return sendPcm(webSocket, pcmChunk, countReplay = false)
+            return sendPcm(webSocket, pcmChunk, countReplay = false, preBoosted = preBoosted)
         }
         if (holdingAudio || splitting.get()) {
             hold(pcmChunk)
@@ -1114,7 +1228,7 @@ class GeminiLiveWebSocketClient(
         if (!signalActivityStart()) {
             return false
         }
-        return sendPcm(webSocket, pcmChunk, countReplay = true)
+        return sendPcm(webSocket, pcmChunk, countReplay = !preBoosted, preBoosted = preBoosted)
     }
 
     /**
@@ -1239,6 +1353,10 @@ class GeminiLiveWebSocketClient(
                 settleEndpoint(lastInterimText, timedOut = true)
                 return@suspendCancellableCoroutine
             }
+            hasLocalBackupForFinalize = hasLocalBackup
+            lastPostEndTextSnapshot = lastInterimText.trim()
+            stalledNoNewTextAfterEnd = false
+
             val effectiveTimeoutMs = timeoutMs.coerceIn(1_000L, MAX_LIVE_FINALIZE_TOTAL_MS)
             val hardCapMs = minOf(
                 effectiveTimeoutMs + ACTIVE_STREAM_GRACE_EXTENSION_MS,
@@ -1253,14 +1371,8 @@ class GeminiLiveWebSocketClient(
             scheduleHardCapFinalizeTimer(hardCapMs)
 
             if (hasLocalBackup) {
-                val silentStallMs = if (effectiveTimeoutMs <= 8_500L) {
-                    POST_END_SILENT_STALL_SHORT_MS
-                } else {
-                    POST_END_SILENT_STALL_LONG_MS
-                }
-                if (silentStallMs < effectiveTimeoutMs) {
-                    schedulePostEndSilentStallTimer(silentStallMs)
-                }
+                lastObservedStallQueueBytes = currentOutboundQueueBytes
+                schedulePostEndNoNewTextStallTimer(postEndStallTimeoutMs(isSmartMode))
             }
         }
     }
@@ -1314,16 +1426,51 @@ class GeminiLiveWebSocketClient(
         hardCapTimeoutRunnable = null
     }
 
-    private fun schedulePostEndSilentStallTimer(delayMs: Long) {
+    private fun onPostEndTextCandidate(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        // Server is actively emitting words after activityEnd; cancel any scEmpty short-circuit.
+        cancelScEmptyGraceTimer()
+        if (trimmed != lastPostEndTextSnapshot) {
+            lastPostEndTextSnapshot = trimmed
+            lastPostEndInterimAtMs = clock()
+            if (hasLocalBackupForFinalize) {
+                lastObservedStallQueueBytes = currentOutboundQueueBytes
+                schedulePostEndNoNewTextStallTimer(postEndStallTimeoutMs(isSmartMode))
+            }
+        }
+    }
+
+    private fun resetPostEndStallTimerIfFinalizing() {
+        if (!hasLocalBackupForFinalize || !sessionFinalizing.get() || endpointSettled.get()) return
+        val delayMs = postEndStallTimeoutMs(isSmartMode)
+        mainHandler.post {
+            if (!hasLocalBackupForFinalize || !sessionFinalizing.get() || endpointSettled.get()) return@post
+            lastObservedStallQueueBytes = currentOutboundQueueBytes
+            schedulePostEndNoNewTextStallTimer(delayMs)
+        }
+    }
+
+    private fun schedulePostEndNoNewTextStallTimer(delayMs: Long) {
         cancelPostEndSilentStallTimer()
+        val scheduledCatchUpAtMs = lastCatchUpActivityAtMs
         val runnable = Runnable {
             postEndSilentStallRunnable = null
             if (endpointSettled.get() || !sessionFinalizing.get()) return@Runnable
-            if (postEndFrameCount.get() > 0) return@Runnable
-            val queuedBytes = runCatching { webSocket?.queueSize() ?: 0L }.getOrDefault(0L)
-            if (queuedBytes > 0L) return@Runnable
-            recordPostEndFrameTag("silentStall")
-            Log.i(TAG, "Zero server frames for ${delayMs}ms after activityEnd with drained queue; failing over early to batch")
+            val currentQueueBytes = currentOutboundQueueBytes
+            val outboundDraining = currentQueueBytes > 0L &&
+                lastObservedStallQueueBytes > 0L &&
+                currentQueueBytes < lastObservedStallQueueBytes
+            val catchingUp = catchUpInProgress || lastCatchUpActivityAtMs > scheduledCatchUpAtMs || outboundDraining
+            if (catchingUp) {
+                lastObservedStallQueueBytes = currentQueueBytes
+                schedulePostEndNoNewTextStallTimer(delayMs)
+                return@Runnable
+            }
+            stalledNoNewTextAfterEnd = true
+            val stallTag = if (delayMs >= POST_END_STALL_SMART_MS) "stall5s" else "stall2s"
+            recordPostEndFrameTag(stallTag)
+            Log.i(TAG, "No new text for ${delayMs}ms after Complete; switching to offline module at once")
             settleEndpoint(lastInterimText, timedOut = true)
         }
         postEndSilentStallRunnable = runnable
@@ -1350,6 +1497,9 @@ class GeminiLiveWebSocketClient(
         mainHandler.post {
             if (!isExplicitlyClosed.get() && isSessionActive() && !isSetupComplete.get()) {
                 Log.i(TAG, "[ConnectionState] Connectivity restored; resuming WebSocket reconnect")
+                reconnectInFlight = true
+                val n = telemetryReconnectCounter.incrementAndGet()
+                runCatching { onNetReconnectEvent("reconn_start", "$n:net_back") }
                 connectInternal()
             }
         }
@@ -1394,6 +1544,11 @@ class GeminiLiveWebSocketClient(
         }
         closeExistingWebSocket()
         synchronized(holdQueue) {
+            var discarded = 0L
+            for (chunk in holdQueue) {
+                discarded += chunk.size.toLong()
+            }
+            heldAudioDiscardedBytes += discarded
             holdQueue.clear()
         }
         replayQueue.clear()
@@ -1520,9 +1675,14 @@ class GeminiLiveWebSocketClient(
     }
 
     private fun notifyInterimTranscription(text: String) {
-        if (text.isNotEmpty()) {
+        if (text.isNotBlank()) {
+            val isNewText = text.trim() != lastInterimText.trim()
             lastInterimText = text
             lastInterimReceivedAtMs = clock()
+            socketReceivedTextSinceConnect = true
+            if (isNewText) {
+                runCatching { onConfirmedTextReceived() }
+            }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             onInterimTranscription(text)
@@ -1570,16 +1730,23 @@ class GeminiLiveWebSocketClient(
         settledFromFreshPreviewAfterEmpty = false
         wsQueueBytesAtActivityEnd = 0L
         wsQueueBytesAtFinalizeDone = 0L
+        lastConnectMs = -1L
         lastInterimReceivedAtMs = 0L
         lastInterimAgeAtEndMs = -1L
         activityEndSentAtMs = 0L
         lastPostEndInterimAtMs = 0L
+        lastPostEndTextSnapshot = ""
+        hasLocalBackupForFinalize = false
+        stalledNoNewTextAfterEnd = false
         activeFinalizeHardCapMs = MAX_LIVE_FINALIZE_TOTAL_MS
         liveFinalizeGraceUsedInSession.set(false)
         postEndFrameCount.set(0)
         synchronized(postEndFrameTags) {
             postEndFrameTags.clear()
         }
+        socketReceivedTextSinceConnect = false
+        replaySeamActive = false
+        frozenPiecesCount = 0
     }
 
     private fun handleGoAway(goAway: JSONObject) {
@@ -1651,10 +1818,25 @@ class GeminiLiveWebSocketClient(
         noteSilenceDrop(raw, piece, audio.rmsMean, audio.rmsMax)
         val resultText = if (!timedOut) {
             if (piece.isNotEmpty()) {
-                committedText = TranscriptSeam.appendDeduplicated(committedText, piece)
+                runCatching { onConfirmedTextReceived() }
+                val useReplayDedup = replaySeamActive && committedText.isNotBlank()
+                val merged = TranscriptSeam.appendDeduplicatedDetailed(
+                    existing = committedText,
+                    next = piece,
+                    allowSingleWordOverlap = useReplayDedup,
+                    allowFuzzySeam = useReplayDedup
+                )
+                if (useReplayDedup) {
+                    replaySeamActive = false
+                    runCatching { onSeamWordsDeduplicated(merged.wordsRemoved) }
+                }
+                committedText = merged.text
                 committedPieces += 1
                 lastInterimText = ""
                 notifyFinalizedTranscription(piece)
+            } else if (replaySeamActive && committedText.isNotBlank()) {
+                replaySeamActive = false
+                runCatching { onSeamWordsDeduplicated(0) }
             }
             committedText
         } else {
@@ -1662,7 +1844,12 @@ class GeminiLiveWebSocketClient(
             // unfinalized raw interim, not a server-committed piece. Returning it via the
             // continuation keeps it available as an emergency fallback without polluting
             // finalizedTranscript before batch fallback runs.
-            TranscriptSeam.appendDeduplicated(committedText, piece)
+            TranscriptSeam.appendDeduplicated(
+                existing = committedText,
+                next = piece,
+                allowSingleWordOverlap = replaySeamActive,
+                allowFuzzySeam = replaySeamActive
+            )
         }
         resolvedEndpointText = resultText
         if (timedOut && piece.isEmpty() && committedText.isEmpty()) {
@@ -1742,12 +1929,12 @@ class GeminiLiveWebSocketClient(
         }
     }
 
-    private fun sendPcm(ws: WebSocket?, pcm: ByteArray, countReplay: Boolean): Boolean {
+    private fun sendPcm(ws: WebSocket?, pcm: ByteArray, countReplay: Boolean, preBoosted: Boolean = false): Boolean {
         if (ws == null) return false
         return try {
-            // Gain is applied to the transmitted copy only; the planner, replay buffer and
-            // near-silence gate keep the raw level. Replayed audio does not retrain the gain.
-            val out = speechGain.process(pcm, adapt = countReplay)
+            // Gain is applied to the transmitted copy only; disk-replayed slices from
+            // SessionAudioBackup are already boosted and skip SpeechGain to avoid double-boost.
+            val out = if (preBoosted) pcm else speechGain.process(pcm, adapt = countReplay)
             val base64Data = Base64.encodeToString(out, Base64.NO_WRAP)
             val chunkJson = JSONObject().apply {
                 put("realtimeInput", JSONObject().apply {
@@ -1864,18 +2051,45 @@ class GeminiLiveWebSocketClient(
     }
 
     private fun commitPiece(piece: String, dedup: Boolean) {
-        val resolved = if (dedup) TranscriptSeam.dropOverlap(committedText, piece) else TranscriptSeam.Overlap(piece.trim(), 0)
+        val useReplayDedup = replaySeamActive && committedText.isNotBlank()
+        val resolved = if (dedup || useReplayDedup) {
+            TranscriptSeam.dropOverlap(
+                previous = committedText,
+                next = piece,
+                allowSingleWord = useReplayDedup,
+                allowFuzzy = useReplayDedup
+            )
+        } else {
+            TranscriptSeam.Overlap(piece.trim(), 0)
+        }
         if (resolved.wordsRemoved > 0) {
             logDiag(DiagnosticType.DEDUP, "words_removed=${resolved.wordsRemoved}")
         }
         val text = resolved.text.trim()
-        if (text.isEmpty()) return
-        committedText = TranscriptSeam.appendDeduplicated(committedText, text)
+        if (text.isEmpty()) {
+            if (useReplayDedup) {
+                replaySeamActive = false
+                runCatching { onSeamWordsDeduplicated(resolved.wordsRemoved) }
+            }
+            return
+        }
+        val merged = TranscriptSeam.appendDeduplicatedDetailed(
+            existing = committedText,
+            next = text,
+            allowSingleWordOverlap = useReplayDedup,
+            allowFuzzySeam = useReplayDedup
+        )
+        if (useReplayDedup) {
+            replaySeamActive = false
+            val totalRemoved = resolved.wordsRemoved + merged.wordsRemoved
+            runCatching { onSeamWordsDeduplicated(totalRemoved) }
+        }
+        committedText = merged.text
         committedPieces += 1
         dispatch { onPieceCommitted(text) }
     }
 
-    private fun preserveOpenPiece() {
+    private fun preserveOpenPiece(): Boolean {
         val audio = planner.pieceAudio()
         val rawOrphan = lastInterimText.trim()
         val orphan = TranscriptAcceptance.accept(
@@ -1886,13 +2100,15 @@ class GeminiLiveWebSocketClient(
             audio.samples
         )
         noteSilenceDrop(rawOrphan, orphan, audio.rmsMean, audio.rmsMax)
-        if (orphan.isEmpty() || endpointSettled.get()) return
+        if (orphan.isEmpty() || endpointSettled.get()) return false
         commitPiece(orphan, dedup = false)
+        frozenPiecesCount += 1
         lastInterimText = ""
         logDiag(
             DiagnosticType.PIECE_FINAL,
             "piece=${committedPieces} latency_ms=0 words=${TranscriptPrivacy.wordCount(orphan)} timed_out=yes"
         )
+        return true
     }
 
     private fun handoffToFreshSocket(replay: Boolean) {
@@ -2085,6 +2301,7 @@ class GeminiLiveWebSocketClient(
             for (chunk in held) {
                 planner.onAudio(chunk, clock())
                 sendPcm(webSocket, chunk, countReplay = true)
+                heldAudioFlushedBytes += chunk.size.toLong()
             }
         } finally {
             flushing.set(false)

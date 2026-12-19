@@ -188,6 +188,9 @@ fun OnboardingSandboxScreen(
                             typedText = text
                             liveBubbleTranscript = text
                             stepStage = 4
+                            geminiSessionManager?.confirmFinalTextSaved(saved = true)
+                        } else {
+                            geminiSessionManager?.confirmFinalTextSaved(saved = false)
                         }
                     }
                 }
@@ -627,7 +630,9 @@ fun OnboardingSandboxScreen(
                                                     typedText = finalText
                                                     liveBubbleTranscript = finalText
                                                     stepStage = 4
+                                                    geminiSessionManager?.confirmFinalTextSaved(saved = true)
                                                 } else {
+                                                    geminiSessionManager?.confirmFinalTextSaved(saved = false)
                                                     statusNotice = "Didn't catch any speech — tap the bubble to try again"
                                                     stepStage = 2
                                                 }

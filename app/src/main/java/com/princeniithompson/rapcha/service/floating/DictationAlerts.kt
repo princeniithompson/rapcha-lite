@@ -56,6 +56,22 @@ object DictationAlerts {
         alert(context, "Your text was copied.")
     }
 
+    fun accuracyLogNearFull(context: Context) {
+        if (!canPost(context)) return
+        createChannel(context)
+        val text = "Audio log is 80% full. Open Diagnostics to export before old talks are deleted."
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Rapcha Accuracy Log")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(2003, notification)
+    }
+
     fun cancel(context: Context, notificationId: Int) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.cancel(notificationId)

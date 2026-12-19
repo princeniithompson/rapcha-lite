@@ -144,6 +144,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
     private var telescopeActionOverlay: TelescopeActionOverlay? = null
     private var telescopeMultiSelectOverlay: TelescopeMultiSelectOverlay? = null
     private var telescopeUndoPillOverlay: TelescopeUndoPillOverlay? = null
+    private var dictationRetryPillOverlay: DictationRetryPillOverlay? = null
     private var activeUndoPillKind: TelescopeReplaceUndoManager.UndoKind? = null
     private var pendingTelescopeRestore: PendingTelescopeRestore? = null
     private var activeHighlightBounds: Rect? = null
@@ -181,6 +182,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
     val overlayRecording = MutableStateFlow(false)
     val overlayElapsedSeconds = MutableStateFlow(0)
     val overlayPendingFinalizing = MutableStateFlow(false)
+    val overlayRecheckingRoughTalk = MutableStateFlow(false)
     val overlayFinishSignal = MutableStateFlow(PixelGlowFinishSignal())
     val overlayExpanded = MutableStateFlow(false)
     val overlayShrunk = MutableStateFlow(false)
@@ -1272,6 +1274,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
             setContent {
                 val recording by overlayRecording.collectAsState()
                 val pendingFinalizing by overlayPendingFinalizing.collectAsState()
+                val recheckingRoughTalk by overlayRecheckingRoughTalk.collectAsState()
                 val finishSignal by overlayFinishSignal.collectAsState()
                 val isExpanded by overlayExpanded.collectAsState()
                 val isShrunk by overlayShrunk.collectAsState()
@@ -1284,6 +1287,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 FloatingOverlayContent(
                     recording = recording,
                     pendingFinalizing = pendingFinalizing,
+                    recheckingRoughTalk = recheckingRoughTalk,
                     finishSignal = finishSignal,
                     onFinishExitComplete = onPixelGlowFinishExitCompleteCallback,
                     isExpanded = isExpanded,
@@ -2054,11 +2058,58 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
     }
 
+    fun showDictationRetryPill(
+        pendingId: String,
+        onRetryClicked: (pendingId: String) -> Unit,
+        onExpired: (pendingId: String) -> Unit
+    ) {
+        mainHandler.post {
+            dictationRetryPillOverlay?.dismiss()
+            val lp = layoutParams
+            val density = context.resources.displayMetrics.density
+            val fallbackSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
+            val anchor = lp?.let {
+                DictationRetryPillOverlay.BubbleAnchor(
+                    xPx = it.x,
+                    yPx = it.y,
+                    widthPx = if (it.width > 0) it.width else fallbackSize,
+                    heightPx = if (it.height > 0) it.height else fallbackSize,
+                    snappedToRight = dragSnapHandler.isSnappedToRight
+                )
+            }
+            val pill = DictationRetryPillOverlay(
+                context = context,
+                onRetryClicked = onRetryClicked,
+                onExpired = { id ->
+                    dictationRetryPillOverlay = null
+                    onExpired(id)
+                }
+            )
+            dictationRetryPillOverlay = pill
+            pill.show(pendingId = pendingId, anchor = anchor)
+        }
+    }
+
+    fun setDictationRetryPillRetrying(retrying: Boolean) {
+        mainHandler.post {
+            dictationRetryPillOverlay?.setRetrying(retrying)
+        }
+    }
+
+    fun dismissDictationRetryPill() {
+        mainHandler.post {
+            dictationRetryPillOverlay?.dismiss()
+            dictationRetryPillOverlay = null
+        }
+    }
+
     fun onDestroy() {
         cancelPendingAttachRetry()
         dismissTelescopeWorkspace()
         telescopeUndoPillOverlay?.dismiss()
         telescopeUndoPillOverlay = null
+        dictationRetryPillOverlay?.dismiss()
+        dictationRetryPillOverlay = null
         activeUndoPillKind = null
         telescopeActionOverlay = null
         overlayBubbleVisible.value = false

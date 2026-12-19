@@ -5,4 +5,5 @@
     <string name="settings_pixel_glow_above_keyboard_title">Pixel Glow above keyboard</string>
     <string name="settings_pixel_glow_above_keyboard_on_desc">Starts above the keyboard each session</string>
     <string name="settings_pixel_glow_above_keyboard_off_desc">Starts where you last left it</string>
+    <string name="overlay_rechecking_finishing">Finishing</string>
 </resources>

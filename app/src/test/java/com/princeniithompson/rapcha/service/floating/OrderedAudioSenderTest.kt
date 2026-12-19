@@ -31,6 +31,11 @@ class OrderedAudioSenderTest {
         assertEquals(listOf(1, 2, 3, 4, 5, 6), sink.sent)
         assertEquals(6, sender.chunksSent)
         assertEquals(0, sender.queued)
+        assertEquals(0L, sender.queuedBytes)
+        // Chunks 1..5 waited in the queue before being flushed; chunk 6 sent immediately once queue drained.
+        assertEquals(5, sender.lateChunksSent)
+        assertEquals(5L * 3200L, sender.lateBytesSent)
+        assertEquals(0L, sender.droppedBytes)
     }
 
     @Test
@@ -44,6 +49,10 @@ class OrderedAudioSenderTest {
         sink.accept = true
         sender.submit(chunk(4), sink)
         assertEquals(listOf(1, 2, 3, 4), sink.sent)
+        // Chunks 1 and 4 sent immediately; chunks 2 and 3 waited in the queue then flushed late.
+        assertEquals(2, sender.lateChunksSent)
+        assertEquals(2L * 3200L, sender.lateBytesSent)
+        assertEquals(0L, sender.droppedBytes)
     }
 
     @Test
@@ -51,15 +60,19 @@ class OrderedAudioSenderTest {
         val sender = OrderedAudioSender(3)
         for (i in 1..5) sender.submit(chunk(i), null)
         assertEquals(3, sender.queued)
+        assertEquals(3L * 3200L, sender.queuedBytes)
         assertEquals(2, sender.dropped)
+        assertEquals(2L * 3200L, sender.droppedBytes)
         val sink = FakeSink().apply { ready = true }
         sender.flush(sink)
         assertEquals(listOf(3, 4, 5), sink.sent)
+        assertEquals(3L * 3200L, sender.lateBytesSent)
+        assertEquals(0L, sender.queuedBytes)
     }
 
     @Test
-    fun `fifteen seconds are held while connecting`() {
-        assertEquals(300, FloatingDictationSessionManager.MAX_AUDIO_QUEUE_CHUNKS)
+    fun `sixty seconds are held while connecting or offline`() {
+        assertEquals(1200, FloatingDictationSessionManager.MAX_AUDIO_QUEUE_CHUNKS)
         assertEquals(true, FloatingDictationSessionManager.COMPLETE_TAIL_MS in 100L..250L)
     }
 }

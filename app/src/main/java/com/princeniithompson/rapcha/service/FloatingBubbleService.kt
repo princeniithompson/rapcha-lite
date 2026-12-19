@@ -22,6 +22,7 @@ import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.DiagnosticType
 import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
 import com.princeniithompson.rapcha.service.floating.DictationAlerts
+import com.princeniithompson.rapcha.service.floating.FailedDictationRetryManager
 import com.princeniithompson.rapcha.service.floating.FloatingDictationSessionManager
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.FloatingOverlayWindowManager
@@ -598,6 +599,17 @@ class FloatingBubbleService : Service() {
         return ::overlayWindowManager.isInitialized && ::sessionManager.isInitialized
     }
 
+    /** Read-only diagnostic check for post-session leak logging. */
+    fun isBubbleAnimationRunning(): Boolean {
+        val glowLoopRunning = com.princeniithompson.rapcha.ui.components.overlay.PixelGlowAnimationTracker.isRunning
+        val overlayAnimating = ::overlayWindowManager.isInitialized && (
+            overlayWindowManager.overlayExpanded.value ||
+                overlayWindowManager.overlayPendingFinalizing.value ||
+                overlayWindowManager.overlayRecording.value
+            )
+        return glowLoopRunning || overlayAnimating
+    }
+
     private fun startForegroundForPlan(notification: android.app.Notification, plan: FgsStartupDecision.FgsPlan) {
         when (plan) {
             FgsStartupDecision.FgsPlan.LEGACY_NO_TYPE -> {
@@ -791,11 +803,13 @@ class FloatingBubbleService : Service() {
             return
         }
 
+        overlayWindowManager.dismissDictationRetryPill()
         overlayWindowManager.expandToFullSize()
         FloatingBubbleManager.setRecordingState(true)
         overlayWindowManager.expandPanel()
 
         overlayWindowManager.overlayPendingFinalizing.value = false
+        overlayWindowManager.overlayRecheckingRoughTalk.value = false
         overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal()
         pendingCompletionTimeoutJob?.cancel()
         pendingCompletionTimeoutJob = null
@@ -904,6 +918,7 @@ class FloatingBubbleService : Service() {
         }
 
         val estimatedProcessingSec = sessionManager.estimateFinishProcessingSec()
+        overlayWindowManager.overlayRecheckingRoughTalk.value = false
         overlayWindowManager.overlayPendingFinalizing.value = true
         FloatingBubbleManager.setRecordingState(false)
         overlayWindowManager.overlayRecording.value = false
@@ -923,6 +938,7 @@ class FloatingBubbleService : Service() {
 
         pendingCompletionTimeoutJob?.cancel()
         pendingCompletionTimeoutJob = serviceScope.launch {
+            var savedRetryForSession: FailedDictationRetryManager.PendingRetryDictation? = null
             val textToInject = sessionManager.finishActivityAndAwaitTranscript(
                 onBatchFallbackStarted = {
                     if (FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW &&
@@ -933,11 +949,32 @@ class FloatingBubbleService : Service() {
                             estimatedProcessingSec = maxOf(estimatedProcessingSec, 3.6f)
                         )
                     }
+                },
+                onRecheckStarted = {
+                    if (overlayWindowManager.overlayPendingFinalizing.value) {
+                        overlayWindowManager.overlayRecheckingRoughTalk.value = true
+                        if (FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW) {
+                            overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal(
+                                stage = PixelGlowFinishStage.FINALIZING_BATCH,
+                                estimatedProcessingSec = maxOf(estimatedProcessingSec, 4.0f)
+                            )
+                        }
+                    }
+                },
+                onFailedDictationSaved = { saved ->
+                    savedRetryForSession = saved
                 }
             )
+            overlayWindowManager.overlayRecheckingRoughTalk.value = false
             downgradeMicrophoneForeground()
             if (!isActive) return@launch
-            performInjectionAndClose(textToInject)
+            performInjectionAndClose(textToInject, savedRetryForSession)
+        }
+    }
+
+    fun dismissDictationRetryPill() {
+        if (::overlayWindowManager.isInitialized) {
+            overlayWindowManager.dismissDictationRetryPill()
         }
     }
 
@@ -948,7 +985,10 @@ class FloatingBubbleService : Service() {
             false
     }
 
-    private fun performInjectionAndClose(textOverride: String? = null) {
+    private fun performInjectionAndClose(
+        textOverride: String? = null,
+        savedRetryForSession: FailedDictationRetryManager.PendingRetryDictation? = null
+    ) {
         val rawTranscript = textOverride?.trim().takeUnless { it.isNullOrEmpty() }
             ?: sessionManager.getFullTranscriptText()
         if (sessionManager.isRecording) {
@@ -956,11 +996,16 @@ class FloatingBubbleService : Service() {
         }
 
         if (rawTranscript.isBlank()) {
-            if (sessionManager.sessionBytesSent > 32_000L || sessionManager.localBackupBytes > 32_000L) {
-                DictationAlerts.finalTextLost(this)
-            }
             sessionLimitAutoFinish = false
             resetAndCollapse(skipFinishAnimation = true)
+            if (savedRetryForSession != null) {
+                showFailedDictationRetryPill(savedRetryForSession)
+            } else if (sessionManager.sessionBytesSent > 32_000L || sessionManager.localBackupBytes > 32_000L) {
+                sessionManager.confirmFinalTextSaved(saved = false)
+                DictationAlerts.finalTextLost(this)
+            } else {
+                sessionManager.confirmFinalTextSaved(saved = true)
+            }
             return
         }
 
@@ -986,18 +1031,36 @@ class FloatingBubbleService : Service() {
                 val placed = FloatingTextInjector.injectReporting(this@FloatingBubbleService, textToInject)
                 // v26 Home: word/time counters and the memory-only recent list. Runs after
                 // injection and can never change what was typed.
+                val deliveryTarget = when (placed) {
+                    is RapchaTextInserter.InsertionResult.SuccessDirect -> "text_field"
+                    is RapchaTextInserter.InsertionResult.SuccessClipboardFallback -> "clipboard"
+                    is RapchaTextInserter.InsertionResult.Failed -> "failed"
+                }
                 if (placed !is RapchaTextInserter.InsertionResult.Failed) {
                     runCatching {
                         com.princeniithompson.rapcha.data.DictationStats.record(this@FloatingBubbleService, textToInject, spokenSeconds)
                         com.princeniithompson.rapcha.data.RecentDictations.load(this@FloatingBubbleService)
                         com.princeniithompson.rapcha.data.RecentDictations.add(textToInject)
                     }
+                    // Final text is safely injected/copied and recorded; archive audio & clean temp backup.
+                    sessionManager.confirmFinalTextSaved(
+                        saved = true,
+                        finalDeliveredText = textToInject,
+                        deliveryTarget = deliveryTarget
+                    )
                     // Update local manual-dictionary usage timestamps only (zero network calls)
                     serviceScope.launch(Dispatchers.Default) {
                         runCatching {
                             com.princeniithompson.rapcha.data.CustomVocabularyRepository.recordUsageFromTranscript(rawTranscript)
                         }
                     }
+                } else {
+                    // Final text could not be saved/injected; keep the full audio backup on disk.
+                    sessionManager.confirmFinalTextSaved(
+                        saved = false,
+                        finalDeliveredText = textToInject,
+                        deliveryTarget = deliveryTarget
+                    )
                 }
                 if (sessionLimitAutoFinish) {
                     when (placed) {
@@ -1049,6 +1112,40 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    private fun showFailedDictationRetryPill(
+        pending: FailedDictationRetryManager.PendingRetryDictation
+    ) {
+        if (!::overlayWindowManager.isInitialized) {
+            FloatingNotificationManager.postDictationRetryNotification(this, pending)
+            return
+        }
+        overlayWindowManager.showDictationRetryPill(
+            pendingId = pending.id,
+            onRetryClicked = { _ ->
+                serviceScope.launch {
+                    overlayWindowManager.setDictationRetryPillRetrying(true)
+                    val result = FailedDictationRetryManager.retryPending(
+                        context = this@FloatingBubbleService,
+                        triggerSource = "pill",
+                        showToast = true
+                    )
+                    if (result !is FailedDictationRetryManager.RetryResult.Success) {
+                        overlayWindowManager.setDictationRetryPillRetrying(false)
+                    }
+                }
+            },
+            onExpired = { expiredId ->
+                val current = FailedDictationRetryManager.pendingRetry.value
+                if (current != null && current.id == expiredId) {
+                    FloatingNotificationManager.postDictationRetryNotification(
+                        this@FloatingBubbleService,
+                        current
+                    )
+                }
+            }
+        )
+    }
+
     private fun onCancelClicked() {
         pendingCompletionTimeoutJob?.cancel()
         pendingCompletionTimeoutJob = null
@@ -1079,6 +1176,7 @@ class FloatingBubbleService : Service() {
         pixelGlowExitDeferred?.cancel()
         pixelGlowExitDeferred = null
         overlayWindowManager.overlayFinishSignal.value = PixelGlowFinishSignal()
+        overlayWindowManager.overlayRecheckingRoughTalk.value = false
         overlayWindowManager.overlayPendingFinalizing.value = false
         overlayWindowManager.collapsePanel()
         overlayWindowManager.updateOverlayVisibility(isSessionActive = false)

@@ -17,6 +17,7 @@ import com.princeniithompson.rapcha.R
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.LearningCandidate
 import com.princeniithompson.rapcha.data.VocabularyLearningEngine
+import com.princeniithompson.rapcha.service.DictationRetryNotificationReceiver
 import com.princeniithompson.rapcha.service.FloatingBubbleService
 import com.princeniithompson.rapcha.service.TelescopeUndoNotificationReceiver
 import com.princeniithompson.rapcha.service.VocabularyNotificationReceiver
@@ -28,16 +29,19 @@ object FloatingNotificationManager {
     const val STATUS_CHANNEL_ID = "rapcha_bubble_status_channel"
     const val VOCAB_CHANNEL_ID = "rapcha_vocab_learning_channel"
     const val TELESCOPE_UNDO_CHANNEL_ID = "rapcha_telescope_undo_channel"
+    const val DICTATION_RETRY_CHANNEL_ID = "rapcha_dictation_retry_channel"
     const val NOTIFICATION_ID = 2001
     const val RESTORE_NOTIFICATION_ID = 2002
     const val ATTENTION_NOTIFICATION_ID = 2003
     const val VOCAB_NOTIFICATION_ID = 2004
     const val TELESCOPE_UNDO_NOTIFICATION_ID = 2005
+    const val DICTATION_RETRY_NOTIFICATION_ID = 2006
 
     const val EXTRA_OPEN_DESTINATION = "com.princeniithompson.rapcha.extra.OPEN_DESTINATION"
     const val EXTRA_VOCAB_CANDIDATE_ID = "com.princeniithompson.rapcha.extra.VOCAB_CANDIDATE_ID"
     const val EXTRA_VOCAB_NOTIFICATION_ID = "com.princeniithompson.rapcha.extra.VOCAB_NOTIFICATION_ID"
     const val EXTRA_UNDO_SNAPSHOT_ID = "com.princeniithompson.rapcha.extra.UNDO_SNAPSHOT_ID"
+    const val EXTRA_RETRY_ID = "com.princeniithompson.rapcha.extra.RETRY_ID"
     const val DEST_KEEP_AWAKE = "keep_awake"
     const val DEST_ACCESSIBILITY_GUIDE = "accessibility_guide"
     const val DEST_VOCAB_REVIEW = "vocab_review"
@@ -75,10 +79,18 @@ object FloatingNotificationManager {
                 description = "Offers a quick Undo button after the magnifier replaces text in a field"
                 enableVibration(false)
             }
+            val retryChannel = NotificationChannel(
+                DICTATION_RETRY_CHANNEL_ID,
+                "Failed Dictation Retry",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Lets you retry a failed dictation"
+            }
             notificationManager.createNotificationChannel(channel)
             notificationManager.createNotificationChannel(statusChannel)
             notificationManager.createNotificationChannel(vocabChannel)
             notificationManager.createNotificationChannel(undoChannel)
+            notificationManager.createNotificationChannel(retryChannel)
         }
     }
 
@@ -353,6 +365,53 @@ object FloatingNotificationManager {
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             nm.cancel(TELESCOPE_UNDO_NOTIFICATION_ID)
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Posts a compact notification with a one-tap Retry action after the 8-second floating Retry
+     * pill hides. Kept until retry succeeds (cleared by [cancelDictationRetryNotification]).
+     */
+    fun postDictationRetryNotification(
+        context: Context,
+        pending: FailedDictationRetryManager.PendingRetryDictation
+    ) {
+        if (!canPostNotifications(context)) return
+        createChannel(context)
+        try {
+            val retryIntent = Intent(context, DictationRetryNotificationReceiver::class.java).apply {
+                action = DictationRetryNotificationReceiver.ACTION_RETRY_FAILED_DICTATION
+                putExtra(EXTRA_RETRY_ID, pending.id)
+            }
+            val retryPending = PendingIntent.getBroadcast(
+                context,
+                DICTATION_RETRY_NOTIFICATION_ID,
+                retryIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val notification = NotificationCompat.Builder(context, DICTATION_RETRY_CHANNEL_ID)
+                .setContentTitle("Dictation failed")
+                .setContentText("${pending.audioSec}s audio saved")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentIntent(retryPending)
+                .setAutoCancel(false)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .addAction(0, "Retry", retryPending)
+                .build()
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.notify(DICTATION_RETRY_NOTIFICATION_ID, notification)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to post dictation retry notification", t)
+        }
+    }
+
+    fun cancelDictationRetryNotification(context: Context) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.cancel(DICTATION_RETRY_NOTIFICATION_ID)
         } catch (_: Throwable) {}
     }
 

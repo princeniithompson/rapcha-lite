@@ -152,16 +152,18 @@ class OnboardingAndTelescopeReliabilityTest {
         assertTrue(result is TextActionResult.Error)
         assertTrue((result as TextActionResult.Error).message.contains("interrupted", ignoreCase = true))
 
+        val telescopeEvents = DictationTelemetryRepository.recentTelescopeEvents()
+        assertEquals(1, telescopeEvents.size)
+        assertEquals("STREAM_INTERRUPTED", telescopeEvents.first().outcome)
+
         val report = DictationTelemetryRepository.buildReportText(app)
-        assertTrue(report.contains("TELESCOPE (HIGHLIGHT & REPLY) TELEMETRY"))
-        assertTrue(report.contains("STREAM_INTERRUPTED"))
-        // Privacy guarantee: user's highlighted message must NEVER appear in the diagnostic report
+        // Privacy & clean report guarantee: user's highlighted message and Telescope clutter do not appear in voice accuracy report
         assertFalse(report.contains("Secret private message content"))
         assertFalse(report.contains("Cut off senten"))
     }
 
     @Test
-    fun `onboarding telemetry redacts url query params and exports cleanly in diagnostic report`() {
+    fun `onboarding telemetry redacts url query params cleanly`() {
         val redacted = AiStudioAutomationEngine.redactUrlForTelemetry(
             "https://aistudio.google.com/apikey?email=secret@example.com&token=abc"
         )
@@ -175,11 +177,11 @@ class OnboardingAndTelescopeReliabilityTest {
             detail = "cycle=4 url=$redacted"
         )
 
-        val report = DictationTelemetryRepository.buildReportText(app)
-        assertTrue(report.contains("ONBOARDING & KEY SETUP TELEMETRY"))
-        assertTrue(report.contains("AUTOMATION_TIMEOUT"))
-        assertTrue(report.contains("aistudio.google.com/apikey"))
-        assertFalse(report.contains("secret@example.com"))
+        val onboardingEvents = DictationTelemetryRepository.recentOnboardingEvents()
+        assertEquals(1, onboardingEvents.size)
+        assertEquals("AUTOMATION_TIMEOUT", onboardingEvents.first().stage)
+        assertTrue(onboardingEvents.first().detail.contains("aistudio.google.com/apikey"))
+        assertFalse(onboardingEvents.first().detail.contains("secret@example.com"))
     }
 
     @Test

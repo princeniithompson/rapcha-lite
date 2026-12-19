@@ -1,6 +1,9 @@
 package com.princeniithompson.rapcha.ui.screens
 
+import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,7 +35,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Share
@@ -40,10 +44,12 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -56,13 +62,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -74,19 +83,27 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import com.princeniithompson.rapcha.audio.AudioSourcePreference
+import com.princeniithompson.rapcha.diagnostics.AccuracyAudioVault
 import com.princeniithompson.rapcha.diagnostics.DictationSessionOutcome
 import com.princeniithompson.rapcha.diagnostics.DictationTelemetryEvent
 import com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository
 import com.princeniithompson.rapcha.ui.components.elevatedCardBorder
 import com.princeniithompson.rapcha.ui.components.elevatedCardSurfaceColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val StatusGoodGreen = Color(0xFF16A34A)
+private val StatusWarnAmber = Color(0xFFEA580C)
+
 /**
- * Release-safe Diagnostics ("flight recorder") screen.
- * Shows live vs. offline fallback counts, top fallback reason codes, and provides
- * one-tap .txt Share / Download export plus Clear Diagnostic Logs with confirmation.
+ * Diagnostics & Accuracy Capture screen.
+ * Shows network + accuracy counters, private rolling audio vault usage (3h / 30 MB cap),
+ * 2-file export (combined audio .m4a + matching .txt log), 1-talk share, and Clear all.
  */
 @Composable
 fun DiagnosticsScreen(
@@ -94,58 +111,136 @@ fun DiagnosticsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
     LaunchedEffect(context) {
         DictationTelemetryRepository.init(context)
+        AccuracyAudioVault.init(context)
     }
 
     val snapshot by DictationTelemetryRepository.snapshot.collectAsState()
+    val vaultSnapshot by AccuracyAudioVault.snapshot.collectAsState()
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    var isExporting by remember { mutableStateOf(false) }
     var forceVoiceRecognition by rememberSaveable {
         mutableStateOf(AudioSourcePreference.isForceVoiceRecognitionEnabled(context))
     }
     var debugTitleTapCount by rememberSaveable { mutableIntStateOf(0) }
     var showHiddenDebugControls by rememberSaveable { mutableStateOf(forceVoiceRecognition) }
 
-    val saveDocumentLauncher = rememberLauncherForActivityResult(
+    val clipSessionTimestamps = remember(vaultSnapshot.clips) {
+        vaultSnapshot.clips.map { it.sessionTimestampMs }.toSet()
+    }
+
+    val saveLogLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            val reportText = DictationTelemetryRepository.buildReportText(context)
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(reportText.toByteArray(Charsets.UTF_8))
+        scope.launch {
+            isExporting = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val reportText = DictationTelemetryRepository.buildReportText(context)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(reportText.toByteArray(Charsets.UTF_8))
+                    }
+                }
             }
-        }.onSuccess {
-            Toast.makeText(context, "Diagnostic report saved", Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            Toast.makeText(context, "Could not save report", Toast.LENGTH_SHORT).show()
+            isExporting = false
+            result.onSuccess {
+                Toast.makeText(context, "Log saved", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "Could not save log", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
-    val shareReport: () -> Unit = {
-        runCatching {
-            val file = DictationTelemetryRepository.writeReportToCacheFile(context)
-            val authority = "${context.packageName}.fileprovider"
-            val fileUri = FileProvider.getUriForFile(context, authority, file)
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "Rapcha Diagnostics")
-                putExtra(Intent.EXTRA_STREAM, fileUri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "Share diagnostics"))
-        }.onFailure {
-            // Fallback to plain text share if FileProvider chooser is unavailable
-            runCatching {
-                val reportText = DictationTelemetryRepository.buildReportText(context)
-                val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "Rapcha Diagnostics")
-                    putExtra(Intent.EXTRA_TEXT, reportText)
+    val saveAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/mp4")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isExporting = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tempFile = File(context.cacheDir, "diagnostics/tmp_export_${System.currentTimeMillis()}.m4a")
+                    tempFile.parentFile?.mkdirs()
+                    try {
+                        val combined = AccuracyAudioVault.exportCombinedAudio(context, tempFile)
+                            ?: error("No recorded audio")
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            combined.audioFile.inputStream().use { input ->
+                                input.copyTo(out)
+                            }
+                        }
+                    } finally {
+                        runCatching { if (tempFile.exists()) tempFile.delete() }
+                    }
                 }
-                context.startActivity(Intent.createChooser(fallbackIntent, "Share diagnostics"))
+            }
+            isExporting = false
+            result.onSuccess {
+                Toast.makeText(context, "Audio saved", Toast.LENGTH_SHORT).show()
             }.onFailure {
-                Toast.makeText(context, "Could not share report", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Could not save audio", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val shareTwoFiles: () -> Unit = {
+        if (!isExporting) {
+            scope.launch {
+                isExporting = true
+                val exportResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        DictationTelemetryRepository.exportCombinedPackage(context)
+                    }
+                }
+                isExporting = false
+                exportResult.onSuccess { pkg ->
+                    val filesToShare = buildList {
+                        add(pkg.logFile)
+                        pkg.audioFile?.let { add(it) }
+                    }
+                    shareFilesViaChooser(
+                        context = context,
+                        files = filesToShare,
+                        subject = "Rapcha Accuracy Logs",
+                        chooserTitle = if (filesToShare.size > 1) "Share log and audio" else "Share log"
+                    )
+                }.onFailure {
+                    Toast.makeText(context, "Could not prepare export", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val shareSingleTalk: (DictationTelemetryEvent) -> Unit = { event ->
+        if (!isExporting) {
+            scope.launch {
+                isExporting = true
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val logFile = DictationTelemetryRepository.exportSingleTalkLogFile(context, event)
+                        val clipFile = AccuracyAudioVault.getClipFileForSession(context, event.timestampMs)
+                        buildList {
+                            add(logFile)
+                            if (clipFile != null) add(clipFile)
+                        }
+                    }
+                }
+                isExporting = false
+                result.onSuccess { files ->
+                    shareFilesViaChooser(
+                        context = context,
+                        files = files,
+                        subject = "Rapcha Talk Check",
+                        chooserTitle = "Share talk"
+                    )
+                }.onFailure {
+                    Toast.makeText(context, "Could not share talk", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -225,7 +320,152 @@ fun DiagnosticsScreen(
         ) {
             Spacer(modifier = Modifier.height(2.dp))
 
-            // 1. Summary Counter Card (Sessions | Live | Offline)
+            // 1. Accuracy Audio Capture Card (toggle + rolling 3h / 30 MB meter + 80% alert)
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = elevatedCardSurfaceColor(),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = elevatedCardBorder(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("diagnostics_accuracy_vault_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (vaultSnapshot.isNearFull) {
+                                        StatusWarnAmber.copy(alpha = 0.14f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = if (vaultSnapshot.isNearFull) {
+                                    StatusWarnAmber
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                },
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Accuracy audio",
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${vaultSnapshot.clipCount} talks • ${
+                                    AccuracyAudioVault.formatDurationShort(vaultSnapshot.totalDurationMs)
+                                } • ${AccuracyAudioVault.formatSizeMb(vaultSnapshot.totalBytes)}",
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = vaultSnapshot.enabled,
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                AccuracyAudioVault.setEnabled(context, enabled)
+                            },
+                            modifier = Modifier.testTag("diagnostics_accuracy_capture_switch")
+                        )
+                    }
+
+                    // Storage bar (3h / 30 MB cap)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { vaultSnapshot.usageFraction },
+                            color = if (vaultSnapshot.isNearFull) StatusWarnAmber else StatusGoodGreen,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(CircleShape)
+                                .testTag("diagnostics_vault_progress")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${(vaultSnapshot.usageFraction * 100f).toInt()}%",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (vaultSnapshot.isNearFull) {
+                                    StatusWarnAmber
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                            Text(
+                                text = "Cap 3h / 30 MB",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // 80%+ full warning banner
+                    AnimatedVisibility(visible = vaultSnapshot.isNearFull) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = StatusWarnAmber.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("diagnostics_vault_near_full_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = "Almost full",
+                                    tint = StatusWarnAmber,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Almost full. Export before oldest talks delete.",
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Summary Counter Card (Sessions | Live | Offline)
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = elevatedCardSurfaceColor(),
@@ -255,14 +495,14 @@ fun DiagnosticsScreen(
                         DiagnosticStatCell(
                             value = snapshot.liveOkCount.toString(),
                             label = "Live",
-                            valueColor = Color(0xFF16A34A),
+                            valueColor = StatusGoodGreen,
                             modifier = Modifier.weight(1f)
                         )
                         DiagnosticStatCell(
                             value = snapshot.batchFallbackCount.toString(),
                             label = "Offline",
                             valueColor = if (snapshot.batchFallbackCount > 0) {
-                                Color(0xFFEA580C)
+                                StatusWarnAmber
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -330,7 +570,7 @@ fun DiagnosticsScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "No logs recorded yet",
+                                text = "No talks yet",
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -341,64 +581,112 @@ fun DiagnosticsScreen(
                 }
             }
 
-            // 2. Primary Action Row: Share .txt + Download .txt
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // 3. Export Actions: Primary Share (2 files: log + combined audio) + Save log / Save audio
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = shareReport,
+                    onClick = shareTwoFiles,
+                    enabled = !isExporting,
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 52.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp)
                         .testTag("diagnostics_share_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Share .txt",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    if (isExporting) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Preparing...",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (vaultSnapshot.clipCount > 0) "Share 2 files" else "Share log",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
 
-                FilledTonalButton(
-                    onClick = {
-                        saveDocumentLauncher.launch(DictationTelemetryRepository.suggestedFileName())
-                    },
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 52.dp)
-                        .testTag("diagnostics_download_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Download .txt",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    FilledTonalButton(
+                        onClick = {
+                            saveLogLauncher.launch(DictationTelemetryRepository.suggestedFileName())
+                        },
+                        enabled = !isExporting,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("diagnostics_download_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Save log",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            val fileTs = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                            saveAudioLauncher.launch("rapcha_audio_$fileTs.m4a")
+                        },
+                        enabled = !isExporting && vaultSnapshot.clipCount > 0,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("diagnostics_download_audio_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Save audio",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 
-            // 3. Destructive Action: Clear Diagnostic Logs
+            // 4. Destructive Action: Clear all
             Surface(
                 onClick = { showClearDialog = true },
                 shape = RoundedCornerShape(20.dp),
@@ -425,7 +713,7 @@ fun DiagnosticsScreen(
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = "Clear Diagnostic Logs",
+                        text = "Clear all",
                         fontSize = 16.sp,
                         lineHeight = 24.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -435,7 +723,7 @@ fun DiagnosticsScreen(
                 }
             }
 
-            // 4. Compact Recent Events Card (last 10 technical events, zero dictated text)
+            // 5. Recent Talks Card (with 1-tap share when audio clip is available)
             if (snapshot.recentEvents.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(24.dp),
@@ -450,7 +738,7 @@ fun DiagnosticsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
                             text = "Recent (${minOf(snapshot.recentEvents.size, 10)} of ${snapshot.recentEvents.size})",
@@ -463,13 +751,18 @@ fun DiagnosticsScreen(
                             if (idx > 0) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
-                            DiagnosticEventRow(event = event)
+                            DiagnosticEventRow(
+                                event = event,
+                                hasAudioClip = clipSessionTimestamps.contains(event.timestampMs),
+                                shareEnabled = !isExporting,
+                                onShareTalk = { shareSingleTalk(event) }
+                            )
                         }
                     }
                 }
             }
 
-            // 5. Hidden Audio Debug Toggle (unlocked via 7 taps on "Diagnostics" title, or while active)
+            // 6. Hidden Audio Debug Toggle (unlocked via 7 taps on "Diagnostics" title, or while active)
             AnimatedVisibility(visible = showHiddenDebugControls || forceVoiceRecognition) {
                 Surface(
                     shape = RoundedCornerShape(24.dp),
@@ -507,9 +800,9 @@ fun DiagnosticsScreen(
                             )
                             Text(
                                 text = if (forceVoiceRecognition) {
-                                    "Active: src=VR (debug A/B override)"
+                                    "src=VR"
                                 } else {
-                                    "Default: src=MIC (toggle on for A/B test)"
+                                    "src=MIC"
                                 },
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
@@ -523,7 +816,7 @@ fun DiagnosticsScreen(
                                 AudioSourcePreference.setForceVoiceRecognitionEnabled(context, enabled)
                                 Toast.makeText(
                                     context,
-                                    if (enabled) "AudioSource forced to VOICE_RECOGNITION (src=VR)" else "AudioSource reset to MIC (src=MIC)",
+                                    if (enabled) "AudioSource forced to VOICE_RECOGNITION" else "AudioSource reset to MIC",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             },
@@ -559,7 +852,7 @@ fun DiagnosticsScreen(
             },
             title = {
                 Text(
-                    text = "Clear logs?",
+                    text = "Clear all?",
                     fontSize = 22.sp,
                     lineHeight = 30.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -570,7 +863,7 @@ fun DiagnosticsScreen(
             },
             text = {
                 Text(
-                    text = "Recorded counters and events will be deleted.",
+                    text = "Logs and saved audio will be deleted.",
                     fontSize = 16.sp,
                     lineHeight = 24.sp,
                     fontWeight = FontWeight.Normal,
@@ -606,7 +899,7 @@ fun DiagnosticsScreen(
                         onClick = {
                             showClearDialog = false
                             DictationTelemetryRepository.clearAll(context)
-                            Toast.makeText(context, "Diagnostic logs cleared", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Cleared", Toast.LENGTH_SHORT).show()
                         },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -631,6 +924,45 @@ fun DiagnosticsScreen(
             },
             modifier = Modifier.testTag("diagnostics_clear_dialog")
         )
+    }
+}
+
+private fun shareFilesViaChooser(
+    context: Context,
+    files: List<File>,
+    subject: String,
+    chooserTitle: String
+) {
+    if (files.isEmpty()) return
+    runCatching {
+        val authority = "${context.packageName}.fileprovider"
+        val uris = ArrayList<Uri>(files.size)
+        files.forEach { file ->
+            uris.add(FileProvider.getUriForFile(context, authority, file))
+        }
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = if (files[0].name.endsWith(".m4a")) "audio/mp4" else "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_STREAM, uris[0])
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                val clip = ClipData.newRawUri(subject, uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        context.startActivity(Intent.createChooser(intent, chooserTitle))
+    }.onFailure {
+        Toast.makeText(context, "Could not share files", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -668,24 +1000,43 @@ private fun DiagnosticStatCell(
 }
 
 @Composable
-private fun DiagnosticEventRow(event: DictationTelemetryEvent) {
+private fun DiagnosticEventRow(
+    event: DictationTelemetryEvent,
+    hasAudioClip: Boolean,
+    shareEnabled: Boolean,
+    onShareTalk: () -> Unit
+) {
     val isLive = event.outcome == DictationSessionOutcome.LIVE_OK
     val isOffline = event.outcome == DictationSessionOutcome.BATCH_FALLBACK
+    val hasCutoffGap = event.lastSpeechMs >= 0L &&
+        event.lastWordMs >= 0L &&
+        (event.lastSpeechMs - event.lastWordMs) >= 2_500L
+    val needsAttention = event.socketTimedOut || hasCutoffGap
     val tint = when {
-        isLive -> Color(0xFF16A34A)
-        isOffline -> Color(0xFFEA580C)
+        needsAttention -> StatusWarnAmber
+        isLive -> StatusGoodGreen
+        isOffline -> StatusWarnAmber
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val timeText = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(event.timestampMs))
-    val totalSec = String.format(Locale.US, "%.1fs", event.totalMs / 1000.0)
+    val statusIcon = when {
+        needsAttention -> Icons.Rounded.Warning
+        isLive -> Icons.Rounded.CheckCircle
+        else -> Icons.Rounded.CloudOff
+    }
+    val timeText = remember(event.timestampMs) {
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(event.timestampMs))
+    }
+    val totalSec = remember(event.totalMs) {
+        String.format(Locale.US, "%.1fs", event.totalMs / 1000.0)
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Icon(
-            imageVector = if (isLive) Icons.Rounded.CheckCircle else Icons.Rounded.CloudOff,
+            imageVector = statusIcon,
             contentDescription = event.outcome.shortLabel,
             tint = tint,
             modifier = Modifier.size(20.dp)
@@ -716,5 +1067,19 @@ private fun DiagnosticEventRow(event: DictationTelemetryEvent) {
             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
             color = tint
         )
+        if (hasAudioClip) {
+            IconButton(
+                onClick = onShareTalk,
+                enabled = shareEnabled,
+                modifier = Modifier.testTag("diagnostics_share_talk_${event.timestampMs}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = "Share talk",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }

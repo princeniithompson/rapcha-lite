@@ -115,15 +115,15 @@ class SlowNetworkFinalizeReliabilityTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
 
-        // Advance to 8.5s primary budget -> must NOT time out because interim arrived 1.0s ago
+        // Advance to 8.5s primary budget -> must NOT time out because interim arrived 1.0s ago (< 2s stall)
         nowMs.addAndGet(1_000L)
         shadowOf(Looper.getMainLooper()).idleFor(1_000L, TimeUnit.MILLISECONDS)
         assertTrue("Expected one +3.5s grace extension", client.liveFinalizeGraceExtended)
         assertFalse("Must still wait for final inputTrx during grace", client.endpointTimedOut)
 
-        // Final inputTranscription arrives 1.5s into the grace window -> LIVE_OK!
-        nowMs.addAndGet(1_500L)
-        shadowOf(Looper.getMainLooper()).idleFor(1_500L, TimeUnit.MILLISECONDS)
+        // Final inputTranscription arrives 0.8s into the grace window (1.8s since last interim) -> LIVE_OK!
+        nowMs.addAndGet(800L)
+        shadowOf(Looper.getMainLooper()).idleFor(800L, TimeUnit.MILLISECONDS)
         listener.onMessage(
             socket,
             """{"serverContent":{"inputTranscription":{"text":"Clean polished MTN transcript."}}}"""
@@ -139,7 +139,7 @@ class SlowNetworkFinalizeReliabilityTest {
     }
 
     @Test
-    fun `zero post-end frames with drained queue fails over early at 5s when backup exists`() {
+    fun `no new text for 5 seconds after Complete in SMART mode switches to offline`() {
         val nowMs = AtomicLong(20_000L)
         val (client, _, _) = openConnectedClient(nowMs, queueBytes = AtomicLong(0L))
 
@@ -149,54 +149,65 @@ class SlowNetworkFinalizeReliabilityTest {
         }
         shadowOf(Looper.getMainLooper()).idle()
 
-        // Advance 5.0s with zero server frames -> early silent-stall failover instead of waiting 8.5s
-        nowMs.addAndGet(GeminiLiveWebSocketClient.POST_END_SILENT_STALL_SHORT_MS)
+        // At 2.0s in SMART mode, Live must still be waiting for SMART final polish
+        nowMs.addAndGet(GeminiLiveWebSocketClient.POST_END_STALL_NO_NEW_TEXT_MS)
         shadowOf(Looper.getMainLooper()).idleFor(
-            GeminiLiveWebSocketClient.POST_END_SILENT_STALL_SHORT_MS,
+            GeminiLiveWebSocketClient.POST_END_STALL_NO_NEW_TEXT_MS,
             TimeUnit.MILLISECONDS
         )
+        assertFalse("SMART mode must wait beyond 2s for final polish", client.endpointTimedOut)
 
-        assertTrue("Expected early silent-stall failover at 5s", client.endpointTimedOut)
+        // Advance remaining 3.0s (total 5.0s with no new text) -> stall5s failover to offline module
+        val remaining = GeminiLiveWebSocketClient.POST_END_STALL_SMART_MS -
+            GeminiLiveWebSocketClient.POST_END_STALL_NO_NEW_TEXT_MS
+        nowMs.addAndGet(remaining)
+        shadowOf(Looper.getMainLooper()).idleFor(remaining, TimeUnit.MILLISECONDS)
+
+        assertTrue("Expected 5s SMART stall failover", client.endpointTimedOut)
+        assertTrue("Expected stalledNoNewTextAfterEnd flag", client.stalledNoNewTextAfterEnd)
         assertFalse(client.finalSettledFromServer)
         assertEquals("initial live preview", returned)
-        assertEquals("silentStall", client.postEndFramesSummary)
+        assertEquals("stall5s", client.postEndFramesSummary)
 
         client.disconnect()
     }
 
     @Test
-    fun `silent stall does not cut off early while outbound ws queue is still draining`() {
+    fun `new text resets 5s SMART stall timer while duplicate same text does not prevent failover`() {
         val nowMs = AtomicLong(30_000L)
-        val queueBytes = AtomicLong(48_000L) // Still uploading slow cellular audio
-        val (client, socket, listener) = openConnectedClient(nowMs, queueBytes = queueBytes)
+        val (client, socket, listener) = openConnectedClient(nowMs, queueBytes = AtomicLong(0L))
 
-        var returned = ""
         CoroutineScope(Dispatchers.Main).launch {
-            returned = client.endActivityAndAwaitFinal(timeoutMs = 8_500L, hasLocalBackup = true)
+            client.endActivityAndAwaitFinal(timeoutMs = 11_500L, hasLocalBackup = true)
         }
         shadowOf(Looper.getMainLooper()).idle()
 
-        // At 5.0s, queue is still draining -> must NOT trigger silentStall early failover
-        nowMs.addAndGet(GeminiLiveWebSocketClient.POST_END_SILENT_STALL_SHORT_MS)
-        shadowOf(Looper.getMainLooper()).idleFor(
-            GeminiLiveWebSocketClient.POST_END_SILENT_STALL_SHORT_MS,
-            TimeUnit.MILLISECONDS
-        )
-        assertFalse("Must not fail over early while outbound queue is draining", client.endpointTimedOut)
-
-        // Queue finishes draining and server responds at 6.2s -> LIVE_OK
-        queueBytes.set(0L)
-        nowMs.addAndGet(1_200L)
-        shadowOf(Looper.getMainLooper()).idleFor(1_200L, TimeUnit.MILLISECONDS)
+        // At 3.0s, genuinely new text arrives -> resets the 5.0s SMART stall timer
+        nowMs.addAndGet(3_000L)
+        shadowOf(Looper.getMainLooper()).idleFor(3_000L, TimeUnit.MILLISECONDS)
         listener.onMessage(
             socket,
-            """{"serverContent":{"inputTranscription":{"text":"Finished after upload drain."}}}"""
+            """{"serverContent":{"interimInputTranscription":{"text":"initial live preview plus more"}}}"""
         )
         shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("New text before 5s must keep Live alive", client.endpointTimedOut)
 
+        // At +2.5s (5.5s total), duplicate identical text arrives -> NOT new text, must NOT reset timer
+        nowMs.addAndGet(2_500L)
+        shadowOf(Looper.getMainLooper()).idleFor(2_500L, TimeUnit.MILLISECONDS)
+        listener.onMessage(
+            socket,
+            """{"serverContent":{"interimInputTranscription":{"text":"initial live preview plus more"}}}"""
+        )
+        shadowOf(Looper.getMainLooper()).idle()
         assertFalse(client.endpointTimedOut)
-        assertTrue(client.finalSettledFromServer)
-        assertEquals("Finished after upload drain.", returned)
+
+        // At +2.5s more (5.0s after last genuinely new text) -> must switch to offline at once
+        nowMs.addAndGet(2_500L)
+        shadowOf(Looper.getMainLooper()).idleFor(2_500L, TimeUnit.MILLISECONDS)
+        assertTrue("Must fail over 5s after last genuinely new text", client.endpointTimedOut)
+        assertTrue(client.stalledNoNewTextAfterEnd)
+        assertTrue(client.postEndFramesSummary.contains("stall5s"))
 
         client.disconnect()
     }
@@ -459,7 +470,7 @@ class SlowNetworkFinalizeReliabilityTest {
         }
         assertEquals("60-capped on 90Hz panel must draw 60 frames/sec", 60, drawnInOneSec)
 
-        // Verify 1Hz glow diagnostics report prints fps=60-capped
+        // Verify 1Hz glow diagnostics are intentionally excluded from the clean voice accuracy report
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.clearAll(context)
         com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.recordGlowHeartbeat(
@@ -481,7 +492,7 @@ class SlowNetworkFinalizeReliabilityTest {
             )
         )
         val report = com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.buildReportText(context)
-        assertTrue("Expected fps=60-capped in report", report.contains("| fps=60-capped |"))
+        assertFalse("Glow 1Hz diagnostics should be excluded from clean accuracy report", report.contains("GLOW 1HZ DIAGNOSTICS"))
     }
 
     @Test

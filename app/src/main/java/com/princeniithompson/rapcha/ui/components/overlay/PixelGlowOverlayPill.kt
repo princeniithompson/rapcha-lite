@@ -9,6 +9,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -18,11 +21,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +37,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,9 +58,13 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.princeniithompson.rapcha.R
 import com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -107,6 +117,7 @@ fun PixelGlowOverlayPill(
     speechBandDbProvider: () -> Float? = { null },
     isRecording: Boolean = true,
     isPendingFinalizing: Boolean = false,
+    isRecheckingRoughTalk: Boolean = false,
     finishSignal: PixelGlowFinishSignal = PixelGlowFinishSignal(),
     onFinishExitComplete: () -> Unit = {},
     lowPower: Boolean = false,
@@ -444,6 +455,41 @@ fun PixelGlowOverlayPill(
                     contentDescription = "Done",
                     tint = checkIconColor,
                     modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        // Small, calm, non-distracting finishing mark shown only while a rough talk is rechecked.
+        AnimatedVisibility(
+            visible = isRecheckingRoughTalk &&
+                isPendingFinalizing &&
+                finishSignal.stage != PixelGlowFinishStage.INJECTED &&
+                !staticPreview,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(keyboardButtonColor)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("pixel_glow_finishing_mark"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(checkButtonColor)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.overlay_rechecking_finishing),
+                    color = keyboardIconColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
                 )
             }
         }

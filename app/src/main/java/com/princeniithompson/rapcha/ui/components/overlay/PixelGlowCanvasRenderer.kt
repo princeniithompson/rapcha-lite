@@ -564,6 +564,7 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
     private var onHeartbeat: ((GlowHeartbeatLogEntry) -> Unit)? = null
 
     private var frameCallbackPosted: Boolean = false
+    private var trackingLoopActive: Boolean = false
     private var lastVsyncNanos: Long = 0L
     private var lastDrawnFrameNanos: Long = 0L
     private var frameCount: Long = 0L
@@ -596,7 +597,13 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             frameCallbackPosted = false
-            if (!shouldAnimate || !isAttachedToWindow) return
+            if (!shouldAnimate || !isAttachedToWindow) {
+                if (trackingLoopActive) {
+                    trackingLoopActive = false
+                    PixelGlowAnimationTracker.onLoopStopped()
+                }
+                return
+            }
 
             // Re-post immediately for the next vsync frame so the animation loop never stalls
             postNextFrame()
@@ -798,6 +805,10 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
     private fun postNextFrame() {
         if (frameCallbackPosted) return
         frameCallbackPosted = true
+        if (!trackingLoopActive) {
+            trackingLoopActive = true
+            PixelGlowAnimationTracker.onLoopStarted()
+        }
         Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
@@ -806,6 +817,30 @@ internal class PixelGlowSurfaceView(context: Context) : View(context) {
             Choreographer.getInstance().removeFrameCallback(frameCallback)
             frameCallbackPosted = false
         }
+        if (trackingLoopActive) {
+            trackingLoopActive = false
+            PixelGlowAnimationTracker.onLoopStopped()
+        }
+    }
+}
+
+/** Read-only tracker of whether any PixelGlow Choreographer frame loop is currently running. */
+internal object PixelGlowAnimationTracker {
+    private val activeLoops = java.util.concurrent.atomic.AtomicInteger(0)
+
+    val isRunning: Boolean
+        get() = activeLoops.get() > 0
+
+    fun onLoopStarted() {
+        activeLoops.incrementAndGet()
+    }
+
+    fun onLoopStopped() {
+        activeLoops.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+    }
+
+    internal fun resetForTest() {
+        activeLoops.set(0)
     }
 }
 

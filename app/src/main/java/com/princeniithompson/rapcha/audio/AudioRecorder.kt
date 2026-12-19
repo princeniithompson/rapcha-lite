@@ -132,6 +132,10 @@ class AudioRecorder(
 
     fun isFullyReleased(): Boolean = _state.value is AudioRecorderState.Idle && !isRecording.get()
 
+    /** Read-only check for post-session leak diagnostics. */
+    val isMicRunning: Boolean
+        get() = !isFullyReleased() || audioRecord != null || (thread?.isAlive == true)
+
     fun start() {
         if (isRecording.getAndSet(true)) {
             Log.w(TAG, "Recording already in progress, restarting session cleanly")

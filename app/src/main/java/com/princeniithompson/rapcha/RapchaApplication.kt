@@ -13,6 +13,7 @@ class RapchaApplication : Application() {
         com.princeniithompson.rapcha.data.UserProfileRepository.init(this)
         com.princeniithompson.rapcha.data.ReplyPersonaRepository.init(this)
         com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.init(this)
+        com.princeniithompson.rapcha.diagnostics.AccuracyAudioVault.init(this)
         ensureBackgroundInit(this)
         if (com.princeniithompson.rapcha.service.FloatingBubbleManager.isBubbleEnabledSync(this) &&
             com.princeniithompson.rapcha.service.FloatingBubbleService.instance == null &&
