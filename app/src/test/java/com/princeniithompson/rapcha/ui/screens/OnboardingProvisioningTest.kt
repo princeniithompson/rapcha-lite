@@ -275,10 +275,8 @@ class OnboardingProvisioningTest {
     }
 
     @Test
-    fun `no internet screen and final onboarding key gate block completion until key is ready`() {
+    fun `no internet screen triggers retry callback`() {
         var retriedInternet = false
-        var finished = false
-        var retriedKey = false
 
         composeRule.setContent {
             com.princeniithompson.rapcha.ui.screens.onboarding.OnboardingNoInternetScreen(
@@ -290,6 +288,12 @@ class OnboardingProvisioningTest {
         composeRule.onNodeWithText("No internet connection").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_no_internet_retry").performClick()
         assertTrue(retriedInternet)
+    }
+
+    @Test
+    fun `final onboarding key gate blocks completion until key is ready`() {
+        var finished = false
+        var retriedKey = false
 
         composeRule.setContent {
             com.princeniithompson.rapcha.ui.screens.onboarding.OnboardingNotificationScreen(

@@ -28,12 +28,15 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +75,7 @@ fun OnboardingOverlayPermissionScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var isPermissionAllowed by remember {
+    var isPermissionAllowed by rememberSaveable {
         mutableStateOf(canDrawOverlays || Settings.canDrawOverlays(context))
     }
 
@@ -94,27 +97,35 @@ fun OnboardingOverlayPermissionScreen(
         }
     }
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(OnboardingCreamBackground)
             .padding(horizontal = 24.dp)
             .testTag("onboarding_overlay_screen")
     ) {
+        val isShortWindow = maxHeight < 540.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (isShortWindow) {
+                        Modifier.verticalScroll(rememberScrollState())
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(if (isShortWindow) 14.dp else 28.dp))
 
             // Headline
             Text(
                 text = "Allow Rapcha to\nappear over other apps",
                 fontFamily = EditorialSerifFontFamily,
-                fontSize = 32.sp,
-                lineHeight = 40.sp,
+                fontSize = if (isShortWindow) 26.sp else 32.sp,
+                lineHeight = if (isShortWindow) 33.sp else 40.sp,
                 fontWeight = FontWeight.Normal,
                 color = OnboardingInkBlack,
                 textAlign = TextAlign.Center
@@ -133,9 +144,15 @@ fun OnboardingOverlayPermissionScreen(
 
             // Center Illustration: Lifesaver bubble with curved arrow pointing to Settings toggle
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                modifier = if (isShortWindow) {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 16.dp)
+                } else {
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                },
                 contentAlignment = Alignment.Center
             ) {
                 Column(

@@ -1,5 +1,25 @@
 package com.princeniithompson.rapcha.ui.components
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Message
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PriorityHigh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TextFormat
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
@@ -182,4 +202,25 @@ object RapchaIcons {
         quadTo(cx - waist, cy - waist, cx, cy - radius)
         close()
     }
+
+    // Shared Material Symbols (Rounded) mapped centrally for onboarding and core controls
+    val Close: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Close
+    val ArrowForward: ImageVector get() = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.ArrowForward
+    val Check: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Check
+    val Exclamation: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.PriorityHigh
+    val Mic: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Mic
+    val Bubble: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Layers
+    val Typing: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.AccessibilityNew
+    val Key: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Key
+    val Stop: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Stop
+    val Visibility: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Visibility
+    val TextFormat: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.TextFormat
+    val Search: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Search
+    val Cloud: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Cloud
+    val Keyboard: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Keyboard
+    val Shield: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.Shield
+    val ChatFallback: ImageVector get() = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.Chat
+    val MailFallback: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.MailOutline
+    val MessageFallback: ImageVector get() = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.Message
+    val NotesFallback: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.EditNote
 }

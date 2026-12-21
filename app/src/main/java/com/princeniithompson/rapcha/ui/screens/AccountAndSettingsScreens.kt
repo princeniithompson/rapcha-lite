@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,21 +33,23 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TripOrigin
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -82,295 +85,307 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.princeniithompson.rapcha.BuildConfig
 import com.princeniithompson.rapcha.R
+import com.princeniithompson.rapcha.core.ClipboardKeyGuard
 import com.princeniithompson.rapcha.data.ApiUsageRepository
 import com.princeniithompson.rapcha.data.DictationStats
 import com.princeniithompson.rapcha.data.ThemeRepository
-import com.princeniithompson.rapcha.data.UserProfileRepository
+import com.princeniithompson.rapcha.service.autokey.AutoKeySessionUiState
 import com.princeniithompson.rapcha.ui.DrawerSectionHeading
 import com.princeniithompson.rapcha.ui.ExpressiveSwitch
-import com.princeniithompson.rapcha.ui.SettingsApiKeyCard
 import com.princeniithompson.rapcha.ui.TonalIconWell
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
+import com.princeniithompson.rapcha.ui.components.ApiKeyPickerPanel
 import com.princeniithompson.rapcha.ui.components.DailyUsageCard
-import com.princeniithompson.rapcha.ui.components.UserAvatarBadge
 import com.princeniithompson.rapcha.ui.components.elevatedCardBorder
 import com.princeniithompson.rapcha.ui.components.elevatedCardSurfaceColor
 import java.util.Locale
 
 /**
- * Full-screen Account page opened when tapping the Profile Card in the Hamburger Drawer.
- * Modeled after Wispr Flow's clean hero Account screen, using Rapcha's dynamic Light/Dark theme
- * and real lifetime dictation stats.
+ * Full-screen API Key & Stats page opened when tapping the top Key Card in the Hamburger Drawer.
+ * Zero Google profile, zero name, zero email — displays live key status, lifetime dictation stats,
+ * Manual / Automatic (Beta) / Paste controls, and a non-dismissible Clear Key dialog.
  */
 @Composable
 fun AccountScreen(
     apiKey: String,
     apiKeyConfigured: Boolean,
-    signedInEmail: String,
-    isProvisioning: Boolean,
-    apiKeyErrorReason: String,
+    @Suppress("UNUSED_PARAMETER") signedInEmail: String = "",
+    isProvisioning: Boolean = false,
+    apiKeyErrorReason: String = "",
     totals: DictationStats.Totals,
     onBack: () -> Unit,
     onSaveApiKey: (String) -> Unit,
-    onAutoGetWithGoogle: () -> Unit,
-    onSyncProfileAndLimits: () -> Unit,
+    onAutoGetWithGoogle: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onSyncProfileAndLimits: () -> Unit = {},
     onDisconnectAccount: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoKeyState: AutoKeySessionUiState = AutoKeySessionUiState(),
+    isVerifyingKey: Boolean = false,
+    pasteFeedbackMessage: String = "",
+    onOpenManualBrowser: () -> Unit = onAutoGetWithGoogle,
+    onStartAutomaticBeta: () -> Unit = onAutoGetWithGoogle,
+    onStopAutomaticBeta: () -> Unit = {},
+    onPasteFromClipboard: () -> Unit = {}
 ) {
-    val profile by UserProfileRepository.profile.collectAsState()
     val usage by ApiUsageRepository.usage.collectAsState()
-    val effectiveEmail = signedInEmail.ifBlank { profile.email }
-    val effectiveName = profile.displayName.ifBlank {
-        effectiveEmail.substringBefore("@")
-            .replace('.', ' ')
-            .replace('_', ' ')
-            .trim()
-            .ifBlank { "Rapcha Account" }
-    }
     val formattedWords = remember(totals.words) { "%,d".format(totals.words) }
     val formattedWpm = remember(totals.wpm) { "%,d".format(totals.wpm) }
-    var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
+    val maskedPreview = remember(apiKey, apiKeyConfigured) {
+        if (apiKeyConfigured) ClipboardKeyGuard.maskKeyPreview(apiKey) else ""
+    }
+    val hasError = apiKeyErrorReason.isNotBlank()
+    val isKeyGood = apiKeyConfigured && !hasError
+    val statusDotColor = when {
+        hasError -> Color(0xFFDC2626)
+        isKeyGood -> Color(0xFF16A34A)
+        else -> Color(0xFFEA580C)
+    }
+    var showClearKeyDialog by rememberSaveable { mutableStateOf(false) }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .testTag("account_screen")
+            .testTag("account_screen"),
+        contentAlignment = Alignment.TopCenter
     ) {
-        SubScreenTopBar(
-            title = "Account",
-            onBack = onBack,
-            backTestTag = "account_back_button"
-        )
-
         Column(
             modifier = Modifier
+                .widthIn(max = AdaptiveContentMaxWidth)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            Spacer(modifier = Modifier.height(2.dp))
+            SubScreenTopBar(
+                title = "API key",
+                onBack = onBack,
+                backTestTag = "account_back_button"
+            )
 
-            // Hero Profile Card (centered Google photo + name + email + clean divided stats + compact sync)
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = elevatedCardSurfaceColor(),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = elevatedCardBorder(),
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("account_hero_card")
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    UserAvatarBadge(
-                        displayName = effectiveName,
-                        email = effectiveEmail,
-                        avatarFilePath = profile.avatarFilePath,
-                        size = 72.dp,
-                        showBorder = false,
-                        modifier = Modifier.testTag("account_avatar")
-                    )
+                Spacer(modifier = Modifier.height(2.dp))
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = effectiveName,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("account_display_name")
-                    )
-
-                    if (effectiveEmail.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = effectiveEmail,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("account_email")
-                        )
-                    }
-
-                    // Tier badge — shown ONLY when genuinely confirmed Paid
-                    if (usage.isConfirmedPaid) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.testTag("account_paid_badge")
-                        ) {
-                            Text(
-                                text = usage.tierLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Two equal-width stat blocks with a thin 1dp vertical divider
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("account_stats_row"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AccountStatBlock(
-                            value = formattedWords,
-                            label = "Words",
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("account_stat_words")
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(32.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                        )
-                        AccountStatBlock(
-                            value = formattedWpm,
-                            label = "WPM",
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("account_stat_wpm")
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    OutlinedButton(
-                        onClick = onSyncProfileAndLimits,
-                        enabled = !profile.isSyncing,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .height(40.dp)
-                            .testTag("account_sync_button")
-                    ) {
-                        if (profile.isSyncing) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Syncing profile & limits...",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Sync profile & API limits",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    if (profile.lastSyncMessage.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = profile.lastSyncMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
-
-            // Gemini API key connection management
-            Column {
-                DrawerSectionHeading(title = "Connection")
-                SettingsApiKeyCard(
-                    apiKey = apiKey,
-                    apiKeyConfigured = apiKeyConfigured,
-                    signedInEmail = effectiveEmail,
-                    isProvisioning = isProvisioning,
-                    apiKeyErrorReason = apiKeyErrorReason,
-                    onSaveApiKey = onSaveApiKey,
-                    onAutoGetWithGoogle = onAutoGetWithGoogle
-                )
-            }
-
-            // Log out / clear saved account info
-            if (apiKeyConfigured || effectiveEmail.isNotBlank()) {
+                // Hero Key & Stats Card (no email, no profile photo, big numbers)
                 Surface(
-                    onClick = { showSignOutDialog = true },
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(26.dp),
                     color = elevatedCardSurfaceColor(),
-                    contentColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = elevatedCardBorder(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .testTag("account_sign_out_row")
+                        .testTag("account_hero_card")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Logout,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .testTag("account_key_badge")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .align(Alignment.Center)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (hasError) {
+                                            MaterialTheme.colorScheme.errorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = if (hasError) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(statusDotColor)
+                                    .border(
+                                        width = 2.dp,
+                                        color = elevatedCardSurfaceColor(),
+                                        shape = CircleShape
+                                    )
+                                    .semantics {
+                                        contentDescription = when {
+                                            hasError -> "Key error"
+                                            isKeyGood -> "Key ready"
+                                            else -> "Key needed"
+                                        }
+                                    }
+                                    .testTag("account_key_status_dot"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isKeyGood) Icons.Rounded.Check else Icons.Rounded.PriorityHigh,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
                         Text(
-                            text = "Log out",
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                            text = maskedPreview.ifBlank { "Not set" },
+                            fontSize = 18.sp,
+                            lineHeight = 26.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Start
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("account_key_preview")
+                        )
+
+                        if (usage.isConfirmedPaid) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.testTag("account_paid_badge")
+                            ) {
+                                Text(
+                                    text = usage.tierLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("account_stats_row"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AccountStatBlock(
+                                value = formattedWords,
+                                label = "Words",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("account_stat_words")
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(32.dp)
+                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                            )
+                            AccountStatBlock(
+                                value = formattedWpm,
+                                label = "WPM",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("account_stat_wpm")
+                            )
+                        }
+                    }
+                }
+
+                // Gemini API key setup controls (Manual, Automatic Beta, Paste, Enter key)
+                Column {
+                    DrawerSectionHeading(title = "Connection")
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = elevatedCardSurfaceColor(),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = elevatedCardBorder(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_api_key_card")
+                    ) {
+                        ApiKeyPickerPanel(
+                            apiKey = apiKey,
+                            apiKeyConfigured = apiKeyConfigured,
+                            isVerifying = isVerifyingKey || isProvisioning,
+                            apiKeyErrorReason = apiKeyErrorReason,
+                            autoKeyState = autoKeyState,
+                            onOpenManual = onOpenManualBrowser,
+                            onStartAutomaticBeta = onStartAutomaticBeta,
+                            onStopAutomaticBeta = onStopAutomaticBeta,
+                            onPasteFromClipboard = onPasteFromClipboard,
+                            onSaveApiKey = onSaveApiKey,
+                            pasteFeedbackMessage = pasteFeedbackMessage,
+                            modifier = Modifier.padding(16.dp)
                         )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(24.dp))
+                // Clear key row (keeps user inside app with orange status dot after confirm)
+                if (apiKeyConfigured) {
+                    Surface(
+                        onClick = { showClearKeyDialog = true },
+                        shape = RoundedCornerShape(20.dp),
+                        color = elevatedCardSurfaceColor(),
+                        contentColor = MaterialTheme.colorScheme.error,
+                        border = elevatedCardBorder(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("account_sign_out_row")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Clear key",
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Start
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         }
     }
 
-    if (showSignOutDialog) {
+    if (showClearKeyDialog) {
         AlertDialog(
-            onDismissRequest = { /* Strictly non-dismissible; only Cancel or Log out may close. */ },
+            onDismissRequest = { /* Non-dismissible; only Cancel or Clear closes. */ },
             properties = DialogProperties(
                 dismissOnBackPress = false,
                 dismissOnClickOutside = false
@@ -390,7 +405,7 @@ fun AccountScreen(
             },
             title = {
                 Text(
-                    text = "Log out?",
+                    text = "Clear key?",
                     fontSize = 22.sp,
                     lineHeight = 33.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -401,7 +416,7 @@ fun AccountScreen(
             },
             text = {
                 Text(
-                    text = "Your API key will be removed.",
+                    text = "Your key will be removed.",
                     fontSize = 16.sp,
                     lineHeight = 24.sp,
                     fontWeight = FontWeight.Normal,
@@ -417,7 +432,7 @@ fun AccountScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
-                        onClick = { showSignOutDialog = false },
+                        onClick = { showClearKeyDialog = false },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier
@@ -427,8 +442,8 @@ fun AccountScreen(
                     ) {
                         Text(
                             text = "Cancel",
-                            fontSize = 14.sp,
-                            lineHeight = 21.sp,
+                            fontSize = 16.sp,
+                            lineHeight = 24.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
@@ -437,7 +452,7 @@ fun AccountScreen(
                     }
                     Button(
                         onClick = {
-                            showSignOutDialog = false
+                            showClearKeyDialog = false
                             onDisconnectAccount()
                         },
                         shape = CircleShape,
@@ -452,9 +467,9 @@ fun AccountScreen(
                             .testTag("account_sign_out_confirm_button")
                     ) {
                         Text(
-                            text = "Log out",
-                            fontSize = 14.sp,
-                            lineHeight = 21.sp,
+                            text = "Clear",
+                            fontSize = 16.sp,
+                            lineHeight = 24.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
@@ -476,62 +491,55 @@ fun AccountScreen(
 @Composable
 fun UsageDetailsScreen(
     onBack: () -> Unit,
-    onSyncProfileAndLimits: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSyncProfileAndLimits: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val usage by ApiUsageRepository.usage.collectAsState()
-    val profile by UserProfileRepository.profile.collectAsState()
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .testTag("usage_details_screen")
+            .testTag("usage_details_screen"),
+        contentAlignment = Alignment.TopCenter
     ) {
-        SubScreenTopBar(
-            title = "Daily usage",
-            onBack = onBack,
-            backTestTag = "usage_details_back_button"
-        )
-
         Column(
             modifier = Modifier
+                .widthIn(max = AdaptiveContentMaxWidth)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(modifier = Modifier.height(4.dp))
-
-            DailyUsageCard(
-                snapshot = usage,
-                isSyncing = profile.isSyncing,
-                onSyncClick = onSyncProfileAndLimits
+            SubScreenTopBar(
+                title = "Daily usage",
+                onBack = onBack,
+                backTestTag = "usage_details_back_button"
             )
 
-            if (profile.lastSyncMessage.isNotBlank()) {
-                Text(
-                    text = profile.lastSyncMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp)
-                )
-            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Spacer(modifier = Modifier.height(4.dp))
 
-            Spacer(modifier = Modifier.height(24.dp))
+                DailyUsageCard(
+                    snapshot = usage,
+                    isSyncing = false,
+                    onSyncClick = null
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         }
     }
 }
 
 /**
  * Dedicated full-screen Settings page opened from the pinned bottom row in the Hamburger Drawer.
- * Houses Controls (Smart mode, Voice ring, Always on, Color mode), Access (Draw over apps,
- * Keyboard detector, Stay awake), and More (Usage, Tour) with visual-first rounded cards.
+ * Houses Controls, Access, and More (including optional Practice screens & Setup).
  */
 @Composable
 fun AppSettingsScreen(
@@ -543,9 +551,12 @@ fun AppSettingsScreen(
     onTurnOnAccessibility: () -> Unit,
     onOpenKeepAwake: () -> Unit,
     onOpenWelcomeTour: () -> Unit,
-    onSyncProfileAndLimits: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSyncProfileAndLimits: () -> Unit = {},
     onOpenUsageDetails: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
+    onOpenVoicePractice: () -> Unit = {},
+    onOpenTelescopePractice: () -> Unit = {},
+    onOpenSimulateSetup: () -> Unit = {},
     isSmartMode: Boolean = true,
     onSmartModeToggle: (Boolean) -> Unit = {},
     isBubbleEnabled: Boolean = false,
@@ -559,13 +570,19 @@ fun AppSettingsScreen(
     val context = LocalContext.current
     val isDarkTheme by ThemeRepository.isDarkTheme.collectAsState()
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .testTag("app_settings_screen")
+            .testTag("app_settings_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = AdaptiveContentMaxWidth)
+            .fillMaxSize()
     ) {
         SubScreenTopBar(
             title = "Settings",
@@ -662,9 +679,25 @@ fun AppSettingsScreen(
                 )
             }
 
-            // Group 3: More
+            // Group 3: More (optional Practice + Usage + Diagnostics + Setup)
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsGroupHeading(title = "More")
+                SettingsNavCardRow(
+                    icon = Icons.Rounded.Mic,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    iconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    label = "Voice practice",
+                    onClick = onOpenVoicePractice,
+                    testTag = "settings_voice_practice_row"
+                )
+                SettingsNavCardRow(
+                    icon = Icons.Rounded.Search,
+                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    iconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    label = "Highlight practice",
+                    onClick = onOpenTelescopePractice,
+                    testTag = "settings_telescope_practice_row"
+                )
                 SettingsNavCardRow(
                     icon = Icons.Rounded.BarChart,
                     iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -685,9 +718,17 @@ fun AppSettingsScreen(
                     icon = Icons.Rounded.Explore,
                     iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     iconContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    label = "Tour",
+                    label = "Setup",
                     onClick = onOpenWelcomeTour,
                     testTag = "settings_welcome_tour_row"
+                )
+                SettingsNavCardRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    iconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    label = "Test setup",
+                    onClick = onOpenSimulateSetup,
+                    testTag = "settings_simulate_setup_row"
                 )
             }
 
@@ -706,6 +747,7 @@ fun AppSettingsScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
     }
 }
 

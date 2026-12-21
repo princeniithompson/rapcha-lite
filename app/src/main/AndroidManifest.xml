@@ -43,11 +43,20 @@
         <package android:name="com.itel.phonemaster" />
         <package android:name="com.transsion.security" />
         <package android:name="com.huawei.systemmanager" />
+        <!-- Fixed list of popular chat/writing apps for Welcome orbit icons (no QUERY_ALL_PACKAGES). -->
+        <package android:name="com.whatsapp" />
+        <package android:name="com.google.android.gm" />
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="org.telegram.messenger" />
+        <package android:name="com.instagram.android" />
+        <package android:name="com.twitter.android" />
+        <package android:name="com.android.chrome" />
     </queries>
 
     <application
         android:name=".RapchaApplication"
         android:allowBackup="false"
+        android:hardwareAccelerated="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -67,6 +76,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".service.MicPermissionPromptActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Rapcha.Transparent" />
 
         <!--
             microphone is used only while recording. The bubble also stays in the foreground

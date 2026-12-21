@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -52,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,7 @@ import com.princeniithompson.rapcha.data.ReplyPersona
 import com.princeniithompson.rapcha.data.ReplyPersonaGeminiClient
 import com.princeniithompson.rapcha.data.ReplyPersonaRepository
 import com.princeniithompson.rapcha.data.TurnRating
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -98,7 +101,7 @@ internal fun PersonaHistoryCoachScreen(
         return
     }
 
-    var selectedSessionId by remember(persona.id) { mutableStateOf(persona.activeSessionId) }
+    var selectedSessionId by rememberSaveable(persona.id) { mutableStateOf(persona.activeSessionId) }
     LaunchedEffect(persona.sessions) {
         if (persona.sessions.none { it.sessionId == selectedSessionId }) {
             selectedSessionId = persona.activeSessionId
@@ -109,19 +112,28 @@ internal fun PersonaHistoryCoachScreen(
         persona.sessions.firstOrNull { it.sessionId == selectedSessionId } ?: persona.activeSession
     }
 
-    var coachingInput by remember { mutableStateOf("") }
-    var referencedTurn by remember { mutableStateOf<PersonaTurn?>(null) }
+    var coachingInput by rememberSaveable(persona.id) { mutableStateOf("") }
+    var referencedTurnId by rememberSaveable(persona.id, selectedSessionId) { mutableStateOf<String?>(null) }
+    val referencedTurn = remember(currentSession.turns, referencedTurnId) {
+        referencedTurnId?.let { id -> currentSession.turns.firstOrNull { it.turnId == id } }
+    }
     var isUpgradingCoach by remember { mutableStateOf(false) }
     var coachingBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) } // isError to message
-    var showRulesDialog by remember { mutableStateOf(false) }
+    var showRulesDialog by rememberSaveable { mutableStateOf(false) }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .imePadding()
             .navigationBarsPadding()
-            .testTag("persona_history_coach_screen")
+            .testTag("persona_history_coach_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = AdaptiveContentMaxWidth)
+            .fillMaxSize()
     ) {
         // Header
         Row(
@@ -254,11 +266,11 @@ internal fun PersonaHistoryCoachScreen(
                                 rating = next
                             )
                             if (next == TurnRating.DOWN) {
-                                referencedTurn = turn
+                                referencedTurnId = turn.turnId
                             }
                         },
                         onCoachTurn = {
-                            referencedTurn = turn
+                            referencedTurnId = turn.turnId
                         }
                     )
                 }
@@ -340,7 +352,7 @@ internal fun PersonaHistoryCoachScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(
-                                onClick = { referencedTurn = null },
+                                onClick = { referencedTurnId = null },
                                 modifier = Modifier.size(24.dp)
                             ) {
                                 Icon(
@@ -422,7 +434,7 @@ internal fun PersonaHistoryCoachScreen(
                                             rawFeedbackNote = feedback
                                         )
                                         coachingInput = ""
-                                        referencedTurn = null
+                                        referencedTurnId = null
                                         coachingBanner = false to draft.confirmationSummary
                                     }.onFailure { err ->
                                         coachingBanner = true to (err.message ?: "Could not save coaching feedback.")
@@ -451,6 +463,7 @@ internal fun PersonaHistoryCoachScreen(
                 }
             }
         }
+    }
     }
 
     if (showRulesDialog) {

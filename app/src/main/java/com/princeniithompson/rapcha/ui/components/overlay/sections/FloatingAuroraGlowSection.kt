@@ -36,9 +36,11 @@ fun FloatingAuroraGlowSection(
     notchCenterOffsetX: Dp = FloatingNotchedDimensions.NotchCenterOffsetX,
     notchCenterOffsetY: Dp = FloatingNotchedDimensions.NotchCenterOffsetY,
     filletRadius: Dp = FloatingNotchedDimensions.FilletRadius,
+    compactLandscape: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val verticalInnerPadding = if (compactLandscape) 5.dp else 10.dp
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -100,7 +102,7 @@ fun FloatingAuroraGlowSection(
                     )
                 }
             }
-            .padding(top = 10.dp, bottom = 10.dp, start = 14.dp, end = 14.dp),
+            .padding(top = verticalInnerPadding, bottom = verticalInnerPadding, start = 14.dp, end = 14.dp),
         content = content
     )
 }

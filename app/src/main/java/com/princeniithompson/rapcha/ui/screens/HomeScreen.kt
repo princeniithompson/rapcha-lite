@@ -27,8 +27,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -63,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +101,7 @@ import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
 import com.princeniithompson.rapcha.service.floating.FailedDictationRetryManager
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.HomeCarouselPolicy
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import com.princeniithompson.rapcha.ui.components.FloatingDictationPopup
 import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
 import com.princeniithompson.rapcha.ui.components.overlay.CompactRecordingBar
@@ -149,11 +153,19 @@ fun HomeScreen(
         FailedDictationRetryManager.init(context)
     }
 
-    Column(
+    val listState = rememberLazyListState()
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .testTag("home_screen")
+            .testTag("home_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = AdaptiveContentMaxWidth)
+            .fillMaxSize()
     ) {
         // Fixed Sticky Top Header Bar
         Box(
@@ -191,6 +203,7 @@ fun HomeScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("home_list"),
@@ -228,22 +241,13 @@ fun HomeScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (isProvisioningKey) {
-                                        "Activating your Rapcha 30frst key..."
+                                        "Checking key"
                                     } else {
-                                        "Voice typing key not active"
+                                        "API key needed"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (isProvisioningKey) {
-                                        "Finishing automatic Google AI Studio setup"
-                                    } else {
-                                        "Tap here to connect your Google key automatically"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             FilledTonalButton(
@@ -254,7 +258,7 @@ fun HomeScreen(
                                     .testTag("home_api_key_cta")
                             ) {
                                 Text(
-                                    text = if (isProvisioningKey) "Working..." else "Activate",
+                                    text = if (isProvisioningKey) "Working" else "Set up",
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }
@@ -550,6 +554,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
 }
 
@@ -995,7 +1000,7 @@ private fun HistoryCardItem(
     onDelete: () -> Unit,
     isDark: Boolean = false
 ) {
-    var showMenu by remember { mutableStateOf(false) }
+    var showMenu by rememberSaveable { mutableStateOf(false) }
 
     Card(
         modifier = Modifier

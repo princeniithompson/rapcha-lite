@@ -719,6 +719,51 @@ internal class TelescopeActionOverlay(
         }
     }
 
+    /**
+     * Re-computes horizontal width/centering and clamps vertical position when the display
+     * rotates, folds, unfolds, or resizes so the Telescope workspace never ends up off-screen.
+     */
+    fun reclampForDisplayChange() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { reclampForDisplayChange() }
+            return
+        }
+        val wm = windowManager ?: return
+        val container = rootContainer ?: return
+        val lp = windowLp ?: return
+        cancelPullHintNudge()
+        val density = context.resources.displayMetrics.density
+        val (screenWidth, screenHeight) = resolveScreenSizePx()
+        if (screenWidth <= 0 || screenHeight <= 0) return
+        val (topInset, bottomInset) = resolveSafeVerticalInsetsPx()
+        val horiz = TelescopeOverlayLayoutMath.computeHorizontalPlacement(
+            screenWidthPx = screenWidth,
+            density = density,
+            maxWidthDp = TelescopeOverlayLayoutMath.MAX_BAR_WIDTH_DP
+        )
+        val winH = container.height.takeIf { it > 0 }
+            ?: lastMeasuredHeightPx.takeIf { it > 0 }
+            ?: (ESTIMATED_BAR_HEIGHT_DP * density).toInt()
+        val clampedY = TelescopeOverlayLayoutMath.clampVerticalY(
+            desiredY = lp.y,
+            windowHeightPx = winH,
+            screenHeightPx = screenHeight,
+            topInsetPx = topInset + activeTopBarClearancePx,
+            bottomInsetPx = bottomInset
+        )
+        if (lp.width != horiz.widthPx || lp.x != horiz.xPx || lp.y != clampedY) {
+            lp.width = horiz.widthPx
+            lp.x = horiz.xPx
+            lp.y = clampedY
+            if (container.isAttachedToWindow) {
+                try {
+                    wm.updateViewLayout(container, lp)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     fun dismiss(notifyCaller: Boolean = true) {
         val currentUi = uiState.value
         val restoreSnapshot = if (

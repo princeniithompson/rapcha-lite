@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Email
@@ -59,33 +60,41 @@ fun OnboardingAppsShowcaseScreen(
     onNext: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(OnboardingCreamBackground)
             .padding(horizontal = 24.dp)
             .testTag("onboarding_apps_showcase_screen")
     ) {
+        val isShortWindow = maxHeight < 560.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (isShortWindow) {
+                        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(if (isShortWindow) 12.dp else 24.dp))
 
             // Headline
             Text(
                 text = "The Lifesaver Bubble works in\nover 100,000 apps!",
                 fontFamily = EditorialSerifFontFamily,
-                fontSize = 32.sp,
-                lineHeight = 40.sp,
+                fontSize = if (isShortWindow) 26.sp else 32.sp,
+                lineHeight = if (isShortWindow) 33.sp else 40.sp,
                 fontWeight = FontWeight.Normal,
                 color = OnboardingInkBlack,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(if (isShortWindow) 14.dp else 20.dp))
 
             // Center Card: Mock phone app with docked Lifesaver Bubble
             Card(
@@ -93,10 +102,17 @@ fun OnboardingAppsShowcaseScreen(
                 colors = CardDefaults.cardColors(
                     containerColor = Color(0xFF5C2D0C) // Rich warm amber-brown matching Screenshot_20261010-024753
                 ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 4.dp)
+                modifier = if (isShortWindow) {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(310.dp)
+                        .padding(horizontal = 4.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                }
             ) {
                 Box(
                     modifier = Modifier
@@ -126,7 +142,7 @@ fun OnboardingAppsShowcaseScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth(0.85f)
-                            .height(260.dp)
+                            .height(if (isShortWindow) 210.dp else 260.dp)
                             .align(Alignment.BottomCenter)
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -173,7 +189,7 @@ fun OnboardingAppsShowcaseScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(if (isShortWindow) 16.dp else 24.dp))
 
             // Bottom Action Button
             Button(

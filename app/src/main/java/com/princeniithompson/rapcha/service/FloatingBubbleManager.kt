@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -92,6 +93,13 @@ object FloatingBubbleManager {
 
     private val _imeTopPx = MutableStateFlow(0)
     val imeTopPx: StateFlow<Int> = _imeTopPx.asStateFlow()
+
+    private val _focusedFieldBounds = MutableStateFlow<Rect?>(null)
+    /**
+     * Screen-coordinate bounds of the currently focused editable field reported by
+     * [RapchaAccessibilityService], used to keep Compact (Mini) clear of send/mic buttons.
+     */
+    val focusedFieldBounds: StateFlow<Rect?> = _focusedFieldBounds.asStateFlow()
 
     @Volatile
     var lastKnownKeyboardTopPx: Int = 0
@@ -474,12 +482,53 @@ object FloatingBubbleManager {
             noteBubbleHideSignal()
         }
         _isFieldActive.value = isFocused
+        if (!isFocused) {
+            _focusedFieldBounds.value = null
+        }
         FloatingBubbleService.instance?.onFieldFocusChanged(isFocused)
+    }
+
+    fun notifyFocusedFieldBounds(bounds: Rect?) {
+        val sanitized = if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+            Rect(bounds)
+        } else {
+            null
+        }
+        if (_focusedFieldBounds.value != sanitized) {
+            _focusedFieldBounds.value = sanitized
+        }
+    }
+
+    /**
+     * Clears stale portrait/landscape keyboard and focus coordinates whenever the display
+     * changes orientation or dimensions so overlays never anchor to the prior orientation's IME.
+     */
+    fun onDisplayBoundsChanged(newScreenWidthPx: Int, newScreenHeightPx: Int) {
+        lastKnownKeyboardTopPx = 0
+        val currentIme = _imeWindowState.value
+        if (currentIme.isVisible &&
+            (currentIme.rightPx > newScreenWidthPx + 64 ||
+                currentIme.bottomPx > newScreenHeightPx + 64 ||
+                currentIme.topPx >= newScreenHeightPx)
+        ) {
+            _imeWindowState.value = ImeWindowState()
+        }
+        if (_imeTopPx.value >= newScreenHeightPx) {
+            _imeTopPx.value = 0
+        }
+        val focus = _focusedFieldBounds.value
+        if (focus != null &&
+            (focus.right > newScreenWidthPx + 64 ||
+                focus.bottom > newScreenHeightPx + 64 ||
+                focus.top >= newScreenHeightPx)
+        ) {
+            _focusedFieldBounds.value = null
+        }
     }
 
     fun notifyKeyboardBounds(imeTopPx: Int) {
         val sanitized = imeTopPx.coerceAtLeast(0)
-        if (sanitized > 0 && lastKnownKeyboardTopPx == 0) {
+        if (sanitized > 0) {
             lastKnownKeyboardTopPx = sanitized
         }
         if (_imeTopPx.value != sanitized) {
@@ -523,6 +572,7 @@ object FloatingBubbleManager {
             _imeTopPx.value = 0
             _isImeActuallyVisible.value = false
             _imeWindowState.value = ImeWindowState()
+            _focusedFieldBounds.value = null
         }
         _isKeyboardVisible.value = visible
         Log.d(TAG, "notifyKeyboardVisibility: $visible")

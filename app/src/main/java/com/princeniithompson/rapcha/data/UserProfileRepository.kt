@@ -45,21 +45,13 @@ object UserProfileRepository {
             if (prefs == null) {
                 prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             }
-            val sp = prefs ?: return
-            val avatarFile = File(appCtx.filesDir, AVATAR_FILE_NAME)
-            val existingPath = if (avatarFile.exists() && avatarFile.length() > 128L) {
-                avatarFile.absolutePath
-            } else {
-                ""
+            // No-login redesign: clear any legacy Google display name, email, or avatar cache.
+            prefs?.edit()?.clear()?.apply()
+            try {
+                File(appCtx.filesDir, AVATAR_FILE_NAME).delete()
+            } catch (_: Throwable) {
             }
-            _profile.value = UserProfileState(
-                displayName = sp.getString(KEY_DISPLAY_NAME, "").orEmpty(),
-                email = sp.getString(KEY_EMAIL, "").orEmpty(),
-                avatarUrl = sp.getString(KEY_AVATAR_URL, "").orEmpty(),
-                avatarFilePath = existingPath,
-                isSyncing = _profile.value.isSyncing,
-                lastSyncMessage = _profile.value.lastSyncMessage
-            )
+            _profile.value = UserProfileState()
         }
     }
 

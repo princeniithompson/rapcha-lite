@@ -552,11 +552,43 @@ open class RapchaAccessibilityService : AccessibilityService() {
                     lastFocusedEditableNode = focusCandidate
                     lastEditableFocusElapsedMs = started
                     focusedEditableConfirmed = true
+                    val focusRect = Rect()
+                    val hasValidBounds = try {
+                        focusCandidate.getBoundsInScreen(focusRect)
+                        focusRect.width() > 0 && focusRect.height() > 0
+                    } catch (_: Throwable) {
+                        false
+                    }
                     mainHandler.post {
                         FloatingBubbleManager.notifyFieldFocus(true)
+                        if (hasValidBounds) {
+                            FloatingBubbleManager.notifyFocusedFieldBounds(focusRect)
+                        }
                     }
                 } else {
                     safeRecycle(focusCandidate)
+                }
+            }
+
+            // Refresh bounds of the active focused editable node (e.g. after rotation or keyboard resize)
+            if (!focusedEditableConfirmed) {
+                val trackedNode = lastFocusedEditableNode
+                if (trackedNode != null) {
+                    val refreshedRect = try {
+                        if (trackedNode.refresh() && trackedNode.isVisibleToUser) {
+                            Rect().also { trackedNode.getBoundsInScreen(it) }
+                                .takeIf { it.width() > 0 && it.height() > 0 }
+                        } else {
+                            null
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (refreshedRect != null) {
+                        mainHandler.post {
+                            FloatingBubbleManager.notifyFocusedFieldBounds(refreshedRect)
+                        }
+                    }
                 }
             }
 
@@ -2113,5 +2145,168 @@ open class RapchaAccessibilityService : AccessibilityService() {
             }
         }
     }
+
+    /**
+     * Captures a bounded snapshot of visible semantic nodes from the active external browser
+     * window for Automatic (Beta) Gemini API key setup. Never touches non-browser apps.
+     */
+    fun captureActiveBrowserNodes(): com.princeniithompson.rapcha.service.autokey.BrowserWindowDump? {
+        val root = obtainActiveBrowserRoot() ?: return null
+        return try {
+            val pkg = root.packageName?.toString().orEmpty()
+            val snapshots = ArrayList<com.princeniithompson.rapcha.service.autokey.BrowserNodeSnapshot>(96)
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            val visited = ArrayList<AccessibilityNodeInfo>(240)
+            var index = 0
+            while (queue.isNotEmpty() && index < 240) {
+                val node = queue.removeFirst()
+                val text = try { node.text?.toString()?.trim().orEmpty() } catch (_: Throwable) { "" }
+                val desc = try { node.contentDescription?.toString()?.trim().orEmpty() } catch (_: Throwable) { "" }
+                val viewId = try { node.viewIdResourceName?.trim().orEmpty() } catch (_: Throwable) { "" }
+                val cls = try { node.className?.toString().orEmpty() } catch (_: Throwable) { "" }
+                val clickable = try { node.isClickable } catch (_: Throwable) { false }
+                val editable = try { node.isEditable } catch (_: Throwable) { false }
+                if (text.isNotEmpty() || desc.isNotEmpty() || clickable) {
+                    snapshots.add(
+                        com.princeniithompson.rapcha.service.autokey.BrowserNodeSnapshot(
+                            nodeIndex = index,
+                            text = text,
+                            contentDescription = desc,
+                            viewId = viewId,
+                            className = cls,
+                            clickable = clickable,
+                            editable = editable
+                        )
+                    )
+                }
+                index += 1
+                val childCount = try { node.childCount } catch (_: Throwable) { 0 }
+                for (i in 0 until childCount) {
+                    val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+                    visited.add(child)
+                    queue.add(child)
+                }
+            }
+            for (child in visited) {
+                safeRecycle(child)
+            }
+            com.princeniithompson.rapcha.service.autokey.BrowserWindowDump(
+                packageName = pkg,
+                nodes = snapshots
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "captureActiveBrowserNodes failed: ${t.javaClass.simpleName}")
+            null
+        } finally {
+            safeRecycle(root)
+        }
+    }
+
+    /**
+     * Executes ACTION_CLICK on the node at [targetIndex] (or its nearest clickable ancestor)
+     * inside the active external browser window.
+     */
+    fun clickBrowserNodeByIndex(targetIndex: Int): Boolean {
+        if (targetIndex < 0) return false
+        val root = obtainActiveBrowserRoot() ?: return false
+        val visited = ArrayList<AccessibilityNodeInfo>(240)
+        return try {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var index = 0
+            var target: AccessibilityNodeInfo? = null
+            while (queue.isNotEmpty() && index < 240) {
+                val node = queue.removeFirst()
+                if (index == targetIndex) {
+                    target = node
+                    break
+                }
+                index += 1
+                val childCount = try { node.childCount } catch (_: Throwable) { 0 }
+                for (i in 0 until childCount) {
+                    val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+                    visited.add(child)
+                    queue.add(child)
+                }
+            }
+            val found = target ?: return false
+            var current: AccessibilityNodeInfo? = found
+            var depth = 0
+            var clicked = false
+            while (current != null && depth < 6) {
+                val canClick = try { current.isClickable && current.isEnabled } catch (_: Throwable) { false }
+                if (canClick) {
+                    clicked = try {
+                        current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (clicked) break
+                }
+                val parent = try { current.parent } catch (_: Throwable) { null }
+                if (parent != null && parent !== root && !visited.contains(parent)) {
+                    visited.add(parent)
+                }
+                current = parent
+                depth += 1
+            }
+            if (!clicked) {
+                clicked = try {
+                    found.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+            clicked
+        } catch (t: Throwable) {
+            Log.w(TAG, "clickBrowserNodeByIndex failed: ${t.javaClass.simpleName}")
+            false
+        } finally {
+            for (node in visited) {
+                safeRecycle(node)
+            }
+            safeRecycle(root)
+        }
+    }
+
+    private fun obtainActiveBrowserRoot(): AccessibilityNodeInfo? {
+        val currentWindows = try { getWindows() } catch (_: Throwable) { null }
+        if (!currentWindows.isNullOrEmpty()) {
+            val ordered = currentWindows
+                .filter {
+                    try {
+                        it.type == AccessibilityWindowInfo.TYPE_APPLICATION
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                .sortedByDescending {
+                    try {
+                        (if (it.isActive) 2 else 0) + (if (it.isFocused) 1 else 0)
+                    } catch (_: Throwable) {
+                        0
+                    }
+                }
+            for (w in ordered) {
+                val root = try { w.root } catch (_: Throwable) { null } ?: continue
+                val pkg = try { root.packageName?.toString() } catch (_: Throwable) { null }
+                if (com.princeniithompson.rapcha.service.autokey.BrowserPageAnalyzer.isSupportedBrowserPackage(pkg)) {
+                    return root
+                }
+                safeRecycle(root)
+            }
+        }
+        val activeRoot = try { rootInActiveWindow } catch (_: Throwable) { null }
+        if (activeRoot != null) {
+            val pkg = try { activeRoot.packageName?.toString() } catch (_: Throwable) { null }
+            if (com.princeniithompson.rapcha.service.autokey.BrowserPageAnalyzer.isSupportedBrowserPackage(pkg)) {
+                return activeRoot
+            }
+            safeRecycle(activeRoot)
+        }
+        return null
+    }
 }
+
 

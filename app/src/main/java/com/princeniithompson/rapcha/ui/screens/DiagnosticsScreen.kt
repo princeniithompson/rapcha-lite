@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,6 +88,7 @@ import com.princeniithompson.rapcha.diagnostics.AccuracyAudioVault
 import com.princeniithompson.rapcha.diagnostics.DictationSessionOutcome
 import com.princeniithompson.rapcha.diagnostics.DictationTelemetryEvent
 import com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import com.princeniithompson.rapcha.ui.components.elevatedCardBorder
 import com.princeniithompson.rapcha.ui.components.elevatedCardSurfaceColor
 import kotlinx.coroutines.Dispatchers
@@ -245,13 +247,19 @@ fun DiagnosticsScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .testTag("diagnostics_screen")
+            .testTag("diagnostics_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = AdaptiveContentMaxWidth)
+            .fillMaxSize()
     ) {
         // Centered top bar matching Settings & Daily usage
         Box(
@@ -828,6 +836,7 @@ fun DiagnosticsScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
     }
 
     if (showClearDialog) {

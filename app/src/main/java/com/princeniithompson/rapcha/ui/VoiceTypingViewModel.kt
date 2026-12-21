@@ -206,36 +206,55 @@ class VoiceTypingViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    enum class ClipboardPasteResult {
+        SAVED,
+        NOT_A_KEY,
+        EMPTY
+    }
+
+    val autoKeyState: StateFlow<com.princeniithompson.rapcha.service.autokey.AutoKeySessionUiState> =
+        com.princeniithompson.rapcha.service.autokey.ExternalBrowserAutoKeyCoordinator.state
+
+    fun openAiStudioManual(): Boolean {
+        return com.princeniithompson.rapcha.core.ExternalBrowserLauncher.openAiStudioApiKeys(getApplication())
+    }
+
+    fun startAutomaticBetaKeyFetch(): Boolean {
+        return com.princeniithompson.rapcha.service.autokey.ExternalBrowserAutoKeyCoordinator.start(getApplication())
+    }
+
+    fun stopAutomaticBetaKeyFetch() {
+        com.princeniithompson.rapcha.service.autokey.ExternalBrowserAutoKeyCoordinator.stop()
+    }
+
+    fun resetAutomaticBetaState() {
+        com.princeniithompson.rapcha.service.autokey.ExternalBrowserAutoKeyCoordinator.resetToIdle()
+    }
+
+    fun onForegroundResumed(): Boolean {
+        val autoCaptured = com.princeniithompson.rapcha.service.autokey.ExternalBrowserAutoKeyCoordinator
+            .onAppResumedInForeground(getApplication())
+        if (autoCaptured) return true
+        return tryAutoInjectFromClipboard()
+    }
+
+    fun pasteApiKeyFromClipboard(): ClipboardPasteResult {
+        val app = getApplication<Application>()
+        val raw = com.princeniithompson.rapcha.core.ClipboardKeyGuard.readActiveClipboardText(app)
+        if (raw.isNullOrBlank()) return ClipboardPasteResult.EMPTY
+        val outcome = com.princeniithompson.rapcha.core.ClipboardKeyGuard.captureAndMaskFromClipboard(app)
+            ?: return ClipboardPasteResult.NOT_A_KEY
+        setCustomApiKey(outcome.apiKey)
+        return ClipboardPasteResult.SAVED
+    }
+
     fun tryAutoInjectFromClipboard(): Boolean {
         if (isApiKeyConfigured()) return false
-        return try {
-            val app = getApplication<Application>()
-            val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-            val clip = cm.primaryClip ?: return false
-            var extracted: String? = null
-            for (i in 0 until clip.itemCount) {
-                val txt = clip.getItemAt(i)?.coerceToText(app)?.toString()?.trim().orEmpty()
-                extracted = com.princeniithompson.rapcha.core.ApiKeyFormat.extractFirstGeminiKey(txt)
-                if (extracted != null) break
-            }
-            val found = extracted ?: return false
-            setCustomApiKey(found)
-            try {
-                val masked = "\u2022".repeat(found.length.coerceIn(24, 40))
-                val maskedClip = ClipData.newPlainText("API Key", masked).apply {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                        description.extras = android.os.PersistableBundle().apply {
-                            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
-                        }
-                    }
-                }
-                cm.setPrimaryClip(maskedClip)
-            } catch (_: Throwable) {
-            }
-            true
-        } catch (_: Throwable) {
-            false
-        }
+        val app = getApplication<Application>()
+        val outcome = com.princeniithompson.rapcha.core.ClipboardKeyGuard.captureAndMaskFromClipboard(app)
+            ?: return false
+        setCustomApiKey(outcome.apiKey)
+        return true
     }
 
     fun hasProvisionedPersonalKey(): Boolean {

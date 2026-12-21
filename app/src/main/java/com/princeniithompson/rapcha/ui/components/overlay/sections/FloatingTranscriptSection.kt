@@ -61,6 +61,7 @@ fun FloatingTranscriptSection(
     palette: AuroraColorPalette,
     scrollState: ScrollState,
     staticPreview: Boolean = false,
+    compactSingleLine: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     // Keep earlier words intact instead of slicing off the front, so visible lines stay locked
@@ -73,6 +74,7 @@ fun FloatingTranscriptSection(
         palette = palette,
         scrollState = scrollState,
         staticPreview = staticPreview,
+        compactSingleLine = compactSingleLine,
         modifier = modifier
     )
 }

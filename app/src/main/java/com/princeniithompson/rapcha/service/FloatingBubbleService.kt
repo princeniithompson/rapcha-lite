@@ -9,8 +9,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.widget.Toast
@@ -121,8 +125,20 @@ class FloatingBubbleService : Service() {
     private var watchdogState = VisibilityWatchdogDecision.WatchdogState()
     private var screenInteractive = true
     private var screenReceiverRegistered = false
+    private var displayManager: DisplayManager? = null
+    private var displayListenerRegistered = false
     @Volatile
     private var watchdogBackedOff = false
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (::overlayWindowManager.isInitialized) {
+                overlayWindowManager.onDisplayBoundsChanged("display_changed_$displayId")
+            }
+        }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -324,9 +340,29 @@ class FloatingBubbleService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Error initializing overlay window", e)
         }
+        registerDisplayListener()
         registerScreenReceiver()
         if (screenInteractive) {
             startWatchdogs()
+        }
+    }
+
+    private fun registerDisplayListener() {
+        if (displayListenerRegistered) return
+        val dm = (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager) ?: return
+        displayManager = dm
+        try {
+            dm.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+            displayListenerRegistered = true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed registering display listener: ${t.javaClass.simpleName}")
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::overlayWindowManager.isInitialized) {
+            overlayWindowManager.onDisplayBoundsChanged("config_changed")
         }
     }
 
@@ -768,19 +804,23 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    internal fun onMicrophonePermissionGranted() {
+        startVoiceTyping()
+    }
+
     private fun startVoiceTyping() {
         fgsDowngradeJob?.cancel()
         fgsDowngradeJob = null
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            Toast.makeText(this, "Microphone permission required. Please grant it in Rapcha.", Toast.LENGTH_LONG).show()
             if (::overlayWindowManager.isInitialized && overlayWindowManager.overlayExpanded.value) {
                 overlayWindowManager.collapsePanel()
             }
-            val appIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            runCatching {
+                startActivity(MicPermissionPromptActivity.createIntent(this))
+            }.onFailure {
+                Toast.makeText(this, "Microphone permission required. Please grant it in Rapcha.", Toast.LENGTH_LONG).show()
             }
-            startActivity(appIntent)
             return
         }
 
@@ -1256,6 +1296,10 @@ class FloatingBubbleService : Service() {
         if (screenReceiverRegistered) {
             try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
             screenReceiverRegistered = false
+        }
+        if (displayListenerRegistered) {
+            try { displayManager?.unregisterDisplayListener(displayListener) } catch (_: Throwable) {}
+            displayListenerRegistered = false
         }
 
         com.princeniithompson.rapcha.diagnostics.BubbleHealthLog.markServiceRunning(this, false)

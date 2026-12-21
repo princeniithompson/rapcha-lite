@@ -11,6 +11,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +50,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +65,7 @@ import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.LearningCandidate
 import com.princeniithompson.rapcha.service.VocabularySpeechHelper
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import java.util.Locale
 
 /**
@@ -85,8 +89,8 @@ fun VocabularyReviewScreen(
         CustomVocabularyRepository.getCandidateById(initialCandidateId)
     }
 
-    var isEditing by remember(activeCandidate?.id) { mutableStateOf(false) }
-    var editedText by remember(activeCandidate?.id) {
+    var isEditing by rememberSaveable(activeCandidate?.id) { mutableStateOf(false) }
+    var editedText by rememberSaveable(activeCandidate?.id) {
         mutableStateOf(activeCandidate?.editableText.orEmpty())
     }
 
@@ -140,14 +144,20 @@ fun VocabularyReviewScreen(
 
     val candidate = activeCandidate ?: return
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 24.dp)
             .testTag("vocabulary_review_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = AdaptiveContentMaxWidth)
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
@@ -422,5 +432,6 @@ fun VocabularyReviewScreen(
                 }
             }
         }
+    }
     }
 }

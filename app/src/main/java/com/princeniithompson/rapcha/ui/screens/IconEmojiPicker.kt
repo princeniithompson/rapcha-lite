@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subject
 import androidx.compose.material.icons.rounded.WorkOutline
 import com.princeniithompson.rapcha.data.ToneRepository
+import com.princeniithompson.rapcha.ui.components.AdaptiveDialogMaxWidth
 import com.princeniithompson.rapcha.ui.components.RapchaIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -200,8 +203,8 @@ internal fun IconEmojiPickerDialog(
     onSelectEmoji: (String) -> Unit,
     onSelectIcon: (iconKey: String, colorKey: String) -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(if (initialIconKey.isNotEmpty()) 1 else 0) }
-    var chosenColorKey by remember { mutableStateOf(initialColorKey) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (initialIconKey.isNotEmpty()) 1 else 0) }
+    var chosenColorKey by rememberSaveable { mutableStateOf(initialColorKey) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -213,6 +216,7 @@ internal fun IconEmojiPickerDialog(
             tonalElevation = 6.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
             modifier = Modifier
+                .widthIn(max = AdaptiveDialogMaxWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .testTag("icon_emoji_picker_dialog")

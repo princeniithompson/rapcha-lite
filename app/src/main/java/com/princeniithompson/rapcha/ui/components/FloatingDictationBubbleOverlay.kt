@@ -71,7 +71,9 @@ fun FloatingDictationPopup(
     /** Elapsed seconds in the active dictation session (displayed in tabular numerals). */
     elapsedSeconds: Int = 0,
     /** Home-screen card preview mode: static picture, zero infinite loops, mock-only button press effect. */
-    staticPreview: Boolean = false
+    staticPreview: Boolean = false,
+    /** Tight vertical layout used in landscape so Original bubble never covers keyboard keys. */
+    compactLandscape: Boolean = false
 ) {
     val liveNetworkProblem by com.princeniithompson.rapcha.service.FloatingBubbleManager.isNetworkProblem.collectAsState()
     val isNetworkProblem = if (staticPreview) false else liveNetworkProblem
@@ -90,10 +92,12 @@ fun FloatingDictationPopup(
     )
     val notchedShape = rememberNotchedContainerShape()
 
+    val outerVerticalPadding = if (compactLandscape) 2.dp else 4.dp
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .padding(horizontal = 14.dp, vertical = outerVerticalPadding)
     ) {
         // 1. Notched Glass Container Box with Aurora Glow background
         FloatingAuroraGlowSection(
@@ -101,7 +105,8 @@ fun FloatingDictationPopup(
             palette = palette,
             glowStyleId = glowStyleId,
             state = state,
-            isRecording = isRecording
+            isRecording = isRecording,
+            compactLandscape = compactLandscape
         ) {
             if (blankPreview) {
                 Box(
@@ -164,16 +169,17 @@ fun FloatingDictationPopup(
                         .fillMaxWidth()
                         .wrapContentHeight()
                 ) {
-                    // Row 1: Fixed 2-line (38.dp) live transcript with movie-credits upward roll
+                    // Row 1: Fixed 2-line (38.dp) or landscape+IME 1-line (22.dp) live transcript with upward roll
                     FloatingTranscriptSection(
                         transcriptText = transcriptText,
                         cursorAlphaProvider = if (staticPreview) ({ 1f }) else state.cursorAlphaProvider,
                         palette = palette,
                         scrollState = state.scrollState,
-                        staticPreview = staticPreview
+                        staticPreview = staticPreview,
+                        compactSingleLine = compactLandscape
                     )
 
-                    Spacer(modifier = Modifier.height(9.dp))
+                    Spacer(modifier = Modifier.height(if (compactLandscape) 4.dp else 9.dp))
 
                     // Row 2: Action & Standalone Center Timer Bar (34.dp)
                     FloatingButtonRowSection(

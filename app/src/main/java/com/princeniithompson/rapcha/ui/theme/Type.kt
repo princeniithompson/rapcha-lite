@@ -12,6 +12,14 @@ val EditorialSerifFontFamily = FontFamily(
     Font(R.font.newsreader, FontWeight.Normal)
 )
 
+/** Bundled Google Sans Flex font family for Material 3 Expressive titles and controls. */
+val GoogleSansFlexFontFamily = FontFamily(
+    Font(R.font.google_sans_flex, FontWeight.Normal),
+    Font(R.font.google_sans_flex, FontWeight.Medium),
+    Font(R.font.google_sans_flex, FontWeight.SemiBold),
+    Font(R.font.google_sans_flex, FontWeight.Bold)
+)
+
 // Set of Material typography styles to start with
 val Typography =
   Typography(

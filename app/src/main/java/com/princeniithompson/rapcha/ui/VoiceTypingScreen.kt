@@ -43,7 +43,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,9 +60,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.princeniithompson.rapcha.core.ClipboardKeyGuard
 import com.princeniithompson.rapcha.data.ApiUsageRepository
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
-import com.princeniithompson.rapcha.data.UserProfileRepository
+import com.princeniithompson.rapcha.data.DictationStats
+import com.princeniithompson.rapcha.data.RecentDictations
+import com.princeniithompson.rapcha.data.ToneRepository
+import com.princeniithompson.rapcha.service.FloatingBubbleManager
+import com.princeniithompson.rapcha.service.VocabularySpeechHelper
+import com.princeniithompson.rapcha.service.autokey.AutoKeyPhase
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.ui.protection.DeviceProtectionManager
 import com.princeniithompson.rapcha.ui.protection.SystemAnimationStatus
@@ -73,15 +81,9 @@ import com.princeniithompson.rapcha.ui.screens.ModulesScreen
 import com.princeniithompson.rapcha.ui.screens.UsageDetailsScreen
 import com.princeniithompson.rapcha.ui.screens.VocabularyReviewScreen
 import com.princeniithompson.rapcha.ui.screens.onboarding.AccessibilityDisclosureSheet
-import com.princeniithompson.rapcha.ui.screens.onboarding.EmbeddedGoogleAuthBrowserContainer
-import com.princeniithompson.rapcha.ui.screens.onboarding.provisioning.AiStudioAutomationEngine
-import com.princeniithompson.rapcha.ui.screens.onboarding.provisioning.ProvisioningStatus
+import com.princeniithompson.rapcha.ui.screens.onboarding.OnboardingSandboxScreen
+import com.princeniithompson.rapcha.ui.screens.onboarding.OnboardingTelescopePracticeScreen
 import kotlinx.coroutines.launch
-import com.princeniithompson.rapcha.data.DictationStats
-import com.princeniithompson.rapcha.data.RecentDictations
-import com.princeniithompson.rapcha.data.ToneRepository
-import com.princeniithompson.rapcha.service.FloatingBubbleManager
-import com.princeniithompson.rapcha.service.VocabularySpeechHelper
 
 enum class MainScreenTab {
     HOME,
@@ -117,22 +119,21 @@ fun VoiceTypingScreen(
     val hasOverlayPermissionFlow by viewModel.hasOverlayPermission.collectAsState()
     val customApiKey by viewModel.customApiKey.collectAsState()
     val provisionedApiKey by viewModel.provisionedApiKey.collectAsState()
-    val signedInGoogleEmail by viewModel.signedInGoogleEmail.collectAsState()
     val isApiKeyVerified by viewModel.isApiKeyVerified.collectAsState()
+    val isVerifyingApiKey by viewModel.isVerifyingApiKey.collectAsState()
     val apiKeyErrorReason by viewModel.apiKeyErrorReason.collectAsState()
+    val autoKeyState by viewModel.autoKeyState.collectAsState()
     val vocabularyList by CustomVocabularyRepository.vocabulary.collectAsState()
     val isSmartMode by viewModel.isSmartMode.collectAsState()
     val activeChrome by FloatingBubbleManager.bubbleChrome.collectAsState()
     val statsTotals by DictationStats.totals.collectAsState()
     val recentItems by RecentDictations.items.collectAsState()
-    val profileState by UserProfileRepository.profile.collectAsState()
     LaunchedEffect(Unit) {
         CustomVocabularyRepository.init(context)
         ToneRepository.init(context)
         DictationStats.load(context)
         RecentDictations.load(context)
         ApiUsageRepository.init(context)
-        UserProfileRepository.init(context)
     }
     val activeApiKey = remember(customApiKey, provisionedApiKey) {
         customApiKey.ifBlank { provisionedApiKey }.trim()
@@ -141,56 +142,58 @@ fun VoiceTypingScreen(
         !com.princeniithompson.rapcha.core.ApiConfig.isPlaceholder(activeApiKey)
     }
 
-    val automationEngine = remember { AiStudioAutomationEngine(context) }
-    val provisioningState by automationEngine.state.collectAsState()
-    val activeWebView by automationEngine.activeWebView.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var resumeTick by remember { mutableIntStateOf(0) }
-    var autoProfileSyncAttempted by remember { mutableStateOf(false) }
+    var pasteFeedback by remember { mutableStateOf("") }
 
-    DisposableEffect(lifecycleOwner, automationEngine) {
+    LaunchedEffect(autoKeyState.phase) {
+        if (autoKeyState.phase == AutoKeyPhase.SUCCESS) {
+            pasteFeedback = ""
+            Toast.makeText(context, "API key saved", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    resumeTick += 1
-                    viewModel.refreshPermissions()
-                    viewModel.tryAutoInjectFromClipboard()
-                    ApiUsageRepository.refreshIfDayRolledOver()
-                    automationEngine.onHostResumed()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick += 1
+                viewModel.refreshPermissions()
+                if (viewModel.onForegroundResumed()) {
+                    pasteFeedback = ""
+                    Toast.makeText(context, "API key saved", Toast.LENGTH_SHORT).show()
                 }
-                Lifecycle.Event.ON_PAUSE -> {
-                    automationEngine.onHostPaused()
-                }
-                else -> Unit
+                ApiUsageRepository.refreshIfDayRolledOver()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            automationEngine.tearDownWebView()
         }
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    var selectedTab by remember {
+    var selectedTabName by rememberSaveable {
         mutableStateOf(
-            if (!dictionaryDraft.isNullOrBlank()) MainScreenTab.DICTIONARY else MainScreenTab.HOME
+            if (!dictionaryDraft.isNullOrBlank()) MainScreenTab.DICTIONARY.name else MainScreenTab.HOME.name
         )
     }
+    val selectedTab = MainScreenTab.entries.firstOrNull { it.name == selectedTabName } ?: MainScreenTab.HOME
     LaunchedEffect(dictionaryDraft) {
         if (!dictionaryDraft.isNullOrBlank()) {
-            selectedTab = MainScreenTab.DICTIONARY
+            selectedTabName = MainScreenTab.DICTIONARY.name
         }
     }
-    var showAccessibilityDisclosure by remember { mutableStateOf(false) }
-    var showKeepAwakeScreen by remember { mutableStateOf(false) }
-    var showAccountScreen by remember { mutableStateOf(false) }
-    var showSettingsScreen by remember { mutableStateOf(false) }
-    var showUsageDetailsScreen by remember { mutableStateOf(false) }
-    var showDiagnosticsScreen by remember { mutableStateOf(false) }
-    var showVocabReviewScreen by remember { mutableStateOf(false) }
-    var activeVocabCandidateId by remember { mutableStateOf<String?>(null) }
+    var showAccessibilityDisclosure by rememberSaveable { mutableStateOf(false) }
+    var showKeepAwakeScreen by rememberSaveable { mutableStateOf(false) }
+    var showAccountScreen by rememberSaveable { mutableStateOf(false) }
+    var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var showUsageDetailsScreen by rememberSaveable { mutableStateOf(false) }
+    var showDiagnosticsScreen by rememberSaveable { mutableStateOf(false) }
+    var showVocabReviewScreen by rememberSaveable { mutableStateOf(false) }
+    var showVoicePracticeScreen by rememberSaveable { mutableStateOf(false) }
+    var showTelescopePracticeScreen by rememberSaveable { mutableStateOf(false) }
+    var activeVocabCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
     val deviceHealthStatus = remember(resumeTick, drawerState.isOpen, showSettingsScreen) {
         DeviceProtectionManager.collectStatus(context)
     }
@@ -198,6 +201,14 @@ fun VoiceTypingScreen(
         SystemAnimationStatus.isSystemAnimationsDisabled(context)
     }
     val drawerAlertCount = if (systemAnimationsDisabled) 1 else 0
+
+    LaunchedEffect(autoKeyState.needsAccessibility) {
+        if (autoKeyState.needsAccessibility) {
+            showAccessibilityDisclosure = true
+            Toast.makeText(context, "Turn on Typing first", Toast.LENGTH_SHORT).show()
+            viewModel.resetAutomaticBetaState()
+        }
+    }
 
     LaunchedEffect(openDestination, vocabCandidateId) {
         when (openDestination) {
@@ -228,7 +239,7 @@ fun VoiceTypingScreen(
     }
 
     androidx.activity.compose.BackHandler(enabled = selectedTab != MainScreenTab.HOME) {
-        selectedTab = MainScreenTab.HOME
+        selectedTabName = MainScreenTab.HOME.name
     }
     androidx.activity.compose.BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
@@ -252,38 +263,35 @@ fun VoiceTypingScreen(
         VocabularySpeechHelper.stop()
         showVocabReviewScreen = false
     }
+    androidx.activity.compose.BackHandler(enabled = showVoicePracticeScreen) {
+        showVoicePracticeScreen = false
+    }
+    androidx.activity.compose.BackHandler(enabled = showTelescopePracticeScreen) {
+        showTelescopePracticeScreen = false
+    }
 
     val isOnboardingCompleted by viewModel.isOnboardingCompleted.collectAsState()
-    var showOnboardingManual by remember { mutableStateOf(false) }
+    var showOnboardingManual by rememberSaveable { mutableStateOf(false) }
+    var showOnboardingSimulation by rememberSaveable { mutableStateOf(false) }
+
+    androidx.activity.compose.BackHandler(enabled = showOnboardingSimulation) {
+        showOnboardingSimulation = false
+    }
 
     LaunchedEffect(isOnboardingCompleted, apiKeyConfigured, isApiKeyVerified, apiKeyErrorReason) {
-        if (isOnboardingCompleted && apiKeyConfigured && isApiKeyVerified && apiKeyErrorReason.isBlank()) {
-            val needsInitialProfileOrLimitSync = !autoProfileSyncAttempted &&
-                (UserProfileRepository.profile.value.avatarFilePath.isBlank() ||
-                    ApiUsageRepository.usage.value.lastSyncedAtMs == 0L)
-            if (needsInitialProfileOrLimitSync) {
-                autoProfileSyncAttempted = true
-                automationEngine.syncProfileAndRateLimitsSilently()
-            } else if (!UserProfileRepository.profile.value.isSyncing) {
-                automationEngine.tearDownWebView()
-            }
-        } else if (isOnboardingCompleted && apiKeyConfigured && !isApiKeyVerified && apiKeyErrorReason.isBlank()) {
+        if (isOnboardingCompleted && apiKeyConfigured && !isApiKeyVerified && apiKeyErrorReason.isBlank()) {
             viewModel.verifyCurrentApiKeyIfNeeded()
-        } else if (isOnboardingCompleted && !apiKeyConfigured) {
-            automationEngine.resumeSilentProvisioningIfPossible()
         }
     }
 
-    if (!isOnboardingCompleted || showOnboardingManual) {
+    if (!isOnboardingCompleted || showOnboardingManual || showOnboardingSimulation) {
         com.princeniithompson.rapcha.ui.screens.onboarding.OnboardingScreen(
             viewModel = viewModel,
+            isSimulationMode = showOnboardingSimulation,
             onFinishOnboarding = {
                 showOnboardingManual = false
-                if (viewModel.hasWorkingVerifiedKey()) {
-                    automationEngine.tearDownWebView()
-                }
-            },
-            sharedAutomationEngine = automationEngine
+                showOnboardingSimulation = false
+            }
         )
         return
     }
@@ -310,36 +318,51 @@ fun VoiceTypingScreen(
     }
     val hasOverlayPermission = hasOverlayPermissionFlow || viewModel.canDrawOverlays()
 
-    val syncProfileAndLimits: () -> Unit = {
-        automationEngine.syncProfileAndRateLimitsSilently { message ->
-            if (message.isNotBlank()) {
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    val openManualBrowser: () -> Unit = {
+        pasteFeedback = ""
+        if (!viewModel.openAiStudioManual()) {
+            Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val startAutomaticBeta: () -> Unit = {
+        pasteFeedback = ""
+        if (!isAccessibilityConnected) {
+            showAccessibilityDisclosure = true
+            Toast.makeText(context, "Turn on Typing first", Toast.LENGTH_SHORT).show()
+        } else {
+            viewModel.startAutomaticBetaKeyFetch()
+        }
+    }
+    val pasteFromClipboard: () -> Unit = {
+        when (viewModel.pasteApiKeyFromClipboard()) {
+            VoiceTypingViewModel.ClipboardPasteResult.SAVED -> {
+                pasteFeedback = ""
+                Toast.makeText(context, "API key saved", Toast.LENGTH_SHORT).show()
+            }
+            VoiceTypingViewModel.ClipboardPasteResult.NOT_A_KEY -> {
+                pasteFeedback = "Not a key"
+            }
+            VoiceTypingViewModel.ClipboardPasteResult.EMPTY -> {
+                pasteFeedback = "Clipboard empty"
             }
         }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        val needsKeyProvisioning = !apiKeyConfigured || !isApiKeyVerified || apiKeyErrorReason.isNotBlank()
-        if (activeWebView != null && (provisioningState.showBrowserToUser || profileState.isSyncing || (needsKeyProvisioning && (
-                provisioningState.status == ProvisioningStatus.PROVISIONING_BACKGROUND ||
-                    provisioningState.status == ProvisioningStatus.SIGNED_IN_HANDOFF ||
-                    provisioningState.status == ProvisioningStatus.SIGNING_IN ||
-                    provisioningState.status == ProvisioningStatus.NEEDS_AUTH_RECONFIRM
-                )))
-        ) {
-            EmbeddedGoogleAuthBrowserContainer(
-                webView = activeWebView,
-                visible = provisioningState.showBrowserToUser,
-                pageTitle = provisioningState.pageTitle,
-                currentUrl = provisioningState.currentUrl,
-                isLoading = provisioningState.isPageLoading,
-                progress = provisioningState.loadProgress,
-                onClose = { automationEngine.dismissVisibleBrowser() },
-                onRefresh = { automationEngine.reloadCurrentPage() }
+        if (showVoicePracticeScreen) {
+            OnboardingSandboxScreen(
+                viewModel = viewModel,
+                isApiKeyReady = apiKeyConfigured && apiKeyErrorReason.isBlank(),
+                onComplete = { showVoicePracticeScreen = false },
+                modifier = modifier.fillMaxSize()
             )
-        }
-
-        if (showVocabReviewScreen) {
+        } else if (showTelescopePracticeScreen) {
+            OnboardingTelescopePracticeScreen(
+                isApiKeyReady = apiKeyConfigured && apiKeyErrorReason.isBlank(),
+                onComplete = { showTelescopePracticeScreen = false },
+                modifier = modifier.fillMaxSize()
+            )
+        } else if (showVocabReviewScreen) {
             VocabularyReviewScreen(
                 initialCandidateId = activeVocabCandidateId,
                 onClose = {
@@ -358,7 +381,6 @@ fun VoiceTypingScreen(
         } else if (showUsageDetailsScreen) {
             UsageDetailsScreen(
                 onBack = { showUsageDetailsScreen = false },
-                onSyncProfileAndLimits = syncProfileAndLimits,
                 modifier = modifier.fillMaxSize()
             )
         } else if (showDiagnosticsScreen) {
@@ -370,32 +392,40 @@ fun VoiceTypingScreen(
             AccountScreen(
                 apiKey = activeApiKey,
                 apiKeyConfigured = apiKeyConfigured,
-                signedInEmail = signedInGoogleEmail,
-                isProvisioning = provisioningState.status == ProvisioningStatus.PROVISIONING_BACKGROUND,
+                isProvisioning = autoKeyState.isActive,
                 apiKeyErrorReason = apiKeyErrorReason,
                 totals = statsTotals,
                 onBack = { showAccountScreen = false },
                 onSaveApiKey = { newKey ->
-                    viewModel.setCustomApiKey(newKey)
-                    Toast.makeText(
-                        context,
-                        if (newKey.isBlank()) "API key cleared" else "Gemini API key saved",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    val trimmed = newKey.trim()
+                    if (trimmed.isEmpty()) {
+                        viewModel.setCustomApiKey("")
+                        pasteFeedback = ""
+                        Toast.makeText(context, "API key cleared", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val valid = ClipboardKeyGuard.extractGeminiKey(trimmed)
+                        if (valid != null) {
+                            pasteFeedback = ""
+                            viewModel.setCustomApiKey(valid)
+                            Toast.makeText(context, "API key saved", Toast.LENGTH_SHORT).show()
+                        } else {
+                            pasteFeedback = "Not a key"
+                        }
+                    }
                 },
-                onAutoGetWithGoogle = {
-                    showAccountScreen = false
-                    automationEngine.createOrReuseWebView(forceRecovery = true)
-                    automationEngine.startGoogleSignIn(signedInGoogleEmail)
-                },
-                onSyncProfileAndLimits = syncProfileAndLimits,
                 onDisconnectAccount = {
+                    // Stay inside app with orange status dot — never kick user back to Setup.
                     viewModel.clearProvisionedCredentialsForAccountSwitch()
-                    UserProfileRepository.clearProfile(context)
-                    ApiUsageRepository.resetForAccountChange()
-                    autoProfileSyncAttempted = false
-                    Toast.makeText(context, "Signed out and API key cleared", Toast.LENGTH_SHORT).show()
+                    pasteFeedback = ""
+                    Toast.makeText(context, "API key cleared", Toast.LENGTH_SHORT).show()
                 },
+                autoKeyState = autoKeyState,
+                isVerifyingKey = isVerifyingApiKey,
+                pasteFeedbackMessage = pasteFeedback,
+                onOpenManualBrowser = openManualBrowser,
+                onStartAutomaticBeta = startAutomaticBeta,
+                onStopAutomaticBeta = { viewModel.stopAutomaticBetaKeyFetch() },
+                onPasteFromClipboard = pasteFromClipboard,
                 modifier = modifier.fillMaxSize()
             )
         } else if (showSettingsScreen) {
@@ -411,9 +441,14 @@ fun VoiceTypingScreen(
                     showSettingsScreen = false
                     showOnboardingManual = true
                 },
-                onSyncProfileAndLimits = syncProfileAndLimits,
+                onOpenSimulateSetup = {
+                    showSettingsScreen = false
+                    showOnboardingSimulation = true
+                },
                 onOpenUsageDetails = { showUsageDetailsScreen = true },
                 onOpenDiagnostics = { showDiagnosticsScreen = true },
+                onOpenVoicePractice = { showVoicePracticeScreen = true },
+                onOpenTelescopePractice = { showTelescopePracticeScreen = true },
                 isSmartMode = isSmartMode,
                 onSmartModeToggle = { viewModel.setSmartMode(it) },
                 isBubbleEnabled = isBubbleEnabled,
@@ -464,8 +499,8 @@ fun VoiceTypingScreen(
                         SettingsContent(
                             apiKey = activeApiKey,
                             apiKeyConfigured = apiKeyConfigured,
-                            signedInEmail = signedInGoogleEmail,
-                            isProvisioning = provisioningState.status == ProvisioningStatus.PROVISIONING_BACKGROUND,
+                            signedInEmail = "",
+                            isProvisioning = autoKeyState.isActive,
                             vocabularyCount = vocabularyList.size,
                             dictionarySelected = selectedTab == MainScreenTab.DICTIONARY,
                             keepAwakeNeedsFix = deviceHealthStatus.hasAnyRed,
@@ -476,17 +511,11 @@ fun VoiceTypingScreen(
                                 viewModel.setCustomApiKey(newKey)
                                 Toast.makeText(
                                     context,
-                                    if (newKey.isBlank()) "API key cleared" else "Gemini API key saved",
+                                    if (newKey.isBlank()) "API key cleared" else "API key saved",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             },
-                            onAutoGetWithGoogle = {
-                                scope.launch {
-                                    drawerState.close()
-                                    automationEngine.createOrReuseWebView(forceRecovery = true)
-                                    automationEngine.startGoogleSignIn()
-                                }
-                            },
+                            onAutoGetWithGoogle = openManualBrowser,
                             onOpenWelcomeTour = {
                                 scope.launch {
                                     drawerState.close()
@@ -496,7 +525,7 @@ fun VoiceTypingScreen(
                             onOpenDictionary = {
                                 scope.launch {
                                     drawerState.close()
-                                    selectedTab = MainScreenTab.DICTIONARY
+                                    selectedTabName = MainScreenTab.DICTIONARY.name
                                 }
                             },
                             onOpenKeepAwake = {
@@ -549,7 +578,6 @@ fun VoiceTypingScreen(
                                     showSettingsScreen = true
                                 }
                             },
-                            onSyncProfileAndLimits = syncProfileAndLimits,
                             onOpenUsageDetails = {
                                 scope.launch {
                                     drawerState.close()
@@ -572,7 +600,7 @@ fun VoiceTypingScreen(
                     bottomBar = {
                         LeanBottomNav(
                             selectedTab = selectedTab,
-                            onTabSelected = { selectedTab = it }
+                            onTabSelected = { selectedTabName = it.name }
                         )
                     },
                     modifier = modifier.fillMaxSize()
@@ -596,13 +624,9 @@ fun VoiceTypingScreen(
                                 onOpenKeepAwake = { showKeepAwakeScreen = true },
                                 onDeleteItem = { RecentDictations.delete(it) },
                                 apiKeyMissingOrInvalid = !apiKeyConfigured || apiKeyErrorReason.isNotBlank(),
-                                isProvisioningKey = provisioningState.status == ProvisioningStatus.PROVISIONING_BACKGROUND ||
-                                    provisioningState.status == ProvisioningStatus.SIGNING_IN,
+                                isProvisioningKey = autoKeyState.isActive || isVerifyingApiKey,
                                 onConnectApiKey = {
-                                    if (!automationEngine.resumeSilentProvisioningIfPossible()) {
-                                        automationEngine.createOrReuseWebView(forceRecovery = true)
-                                        automationEngine.startGoogleSignIn(signedInGoogleEmail)
-                                    }
+                                    showAccountScreen = true
                                 },
                                 onOpenVoiceReview = { candidateId ->
                                     activeVocabCandidateId = candidateId
@@ -673,38 +697,45 @@ private fun LeanBottomNav(
             .fillMaxWidth()
             .testTag("wispr_bottom_nav")
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(vertical = 8.dp, horizontal = 12.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.Center
         ) {
-            BottomNavItem(
-                icon = Icons.Filled.Home,
-                label = "Home",
-                isSelected = selectedTab == MainScreenTab.HOME,
-                onClick = { onTabSelected(MainScreenTab.HOME) },
-                testTag = "nav_tab_home",
-                modifier = Modifier.weight(1f)
-            )
-            BottomNavItem(
-                icon = Icons.Filled.Description,
-                label = "Dictionary",
-                isSelected = selectedTab == MainScreenTab.DICTIONARY,
-                onClick = { onTabSelected(MainScreenTab.DICTIONARY) },
-                testTag = "nav_tab_dictionary",
-                modifier = Modifier.weight(1f)
-            )
-            BottomNavItem(
-                icon = RapchaIcons.Modules,
-                label = "Modules",
-                isSelected = selectedTab == MainScreenTab.MODULES,
-                onClick = { onTabSelected(MainScreenTab.MODULES) },
-                testTag = "nav_tab_modules",
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                modifier = Modifier
+                    .widthIn(max = AdaptiveContentMaxWidth)
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp, horizontal = 12.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BottomNavItem(
+                    icon = Icons.Filled.Home,
+                    label = "Home",
+                    isSelected = selectedTab == MainScreenTab.HOME,
+                    onClick = { onTabSelected(MainScreenTab.HOME) },
+                    testTag = "nav_tab_home",
+                    modifier = Modifier.weight(1f)
+                )
+                BottomNavItem(
+                    icon = Icons.Filled.Description,
+                    label = "Dictionary",
+                    isSelected = selectedTab == MainScreenTab.DICTIONARY,
+                    onClick = { onTabSelected(MainScreenTab.DICTIONARY) },
+                    testTag = "nav_tab_dictionary",
+                    modifier = Modifier.weight(1f)
+                )
+                BottomNavItem(
+                    icon = RapchaIcons.Modules,
+                    label = "Modules",
+                    isSelected = selectedTab == MainScreenTab.MODULES,
+                    onClick = { onTabSelected(MainScreenTab.MODULES) },
+                    testTag = "nav_tab_modules",
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }

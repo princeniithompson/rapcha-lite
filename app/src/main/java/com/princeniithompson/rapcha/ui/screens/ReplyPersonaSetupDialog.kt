@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,6 +66,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +91,7 @@ import com.princeniithompson.rapcha.data.ReplyPersonaRepository
 import com.princeniithompson.rapcha.data.ToneRepository
 import com.princeniithompson.rapcha.data.UserProfileRepository
 import com.princeniithompson.rapcha.data.WhatsAppChatParser
+import com.princeniithompson.rapcha.ui.components.AdaptiveDialogMaxWidth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -119,22 +122,31 @@ internal fun ReplyPersonaSetupDialog(
     val numberFormatter = remember { NumberFormat.getIntegerInstance() }
 
     val isEditMode = existingPersona != null
-    var step by remember { mutableStateOf(PersonaSetupStep.IMPORT_OR_EDIT) }
+    var stepName by rememberSaveable { mutableStateOf(PersonaSetupStep.IMPORT_OR_EDIT.name) }
+    val step = runCatching { PersonaSetupStep.valueOf(stepName) }
+        .getOrDefault(PersonaSetupStep.IMPORT_OR_EDIT)
     var importedFiles by remember { mutableStateOf<List<ImportedChatFile>>(emptyList()) }
-    var selectedUserSpeaker by remember { mutableStateOf(existingPersona?.userSpeakerName.orEmpty()) }
-    var parseError by remember { mutableStateOf<String?>(null) }
-    var analysisError by remember { mutableStateOf<String?>(null) }
+    var selectedUserSpeaker by rememberSaveable { mutableStateOf(existingPersona?.userSpeakerName.orEmpty()) }
+    var parseError by rememberSaveable { mutableStateOf<String?>(null) }
+    var analysisError by rememberSaveable { mutableStateOf<String?>(null) }
     var isParsingFiles by remember { mutableStateOf(false) }
 
     // Editable fields (populated from existingPersona in Edit mode or from Gemini draft after analysis)
-    var name by remember { mutableStateOf(existingPersona?.name.orEmpty().take(ToneRepository.MAX_NAME_LENGTH)) }
-    var iconEmoji by remember { mutableStateOf(existingPersona?.iconEmoji.orEmpty()) }
-    var iconKey by remember { mutableStateOf(existingPersona?.iconKey.orEmpty()) }
-    var iconColorKey by remember { mutableStateOf(existingPersona?.iconColorKey.orEmpty()) }
-    var pinnedToMainBar by remember { mutableStateOf(existingPersona?.pinnedToMainBar ?: false) }
+    var name by rememberSaveable { mutableStateOf(existingPersona?.name.orEmpty().take(ToneRepository.MAX_NAME_LENGTH)) }
+    var iconEmoji by rememberSaveable { mutableStateOf(existingPersona?.iconEmoji.orEmpty()) }
+    var iconKey by rememberSaveable { mutableStateOf(existingPersona?.iconKey.orEmpty()) }
+    var iconColorKey by rememberSaveable { mutableStateOf(existingPersona?.iconColorKey.orEmpty()) }
+    var pinnedToMainBar by rememberSaveable { mutableStateOf(existingPersona?.pinnedToMainBar ?: false) }
     var draftResult by remember { mutableStateOf<PersonaAnalysisDraft?>(null) }
-    var showIconPicker by remember { mutableStateOf(false) }
-    var showFullSummarySheet by remember { mutableStateOf(false) }
+    var showIconPicker by rememberSaveable { mutableStateOf(false) }
+    var showFullSummarySheet by rememberSaveable { mutableStateOf(false) }
+
+    // If recreated while an in-flight analysis coroutine was killed, return cleanly to IMPORT_OR_EDIT.
+    LaunchedEffect(Unit) {
+        if (step == PersonaSetupStep.ANALYZING || (step == PersonaSetupStep.REVIEW && draftResult == null)) {
+            stepName = PersonaSetupStep.IMPORT_OR_EDIT.name
+        }
+    }
 
     val parsedBundle = remember(importedFiles, userProfile.displayName, userProfile.email) {
         if (importedFiles.isEmpty()) null
@@ -202,7 +214,7 @@ internal fun ReplyPersonaSetupDialog(
         val me = selectedUserSpeaker.ifBlank { bundle.suggestedUserSpeaker }
         val partner = partnerSpeaker.ifBlank { bundle.suggestedPartnerSpeaker }
         analysisError = null
-        step = PersonaSetupStep.ANALYZING
+        stepName = PersonaSetupStep.ANALYZING.name
 
         scope.launch {
             val (sample, emojiSignal) = withContext(Dispatchers.Default) {
@@ -234,10 +246,10 @@ internal fun ReplyPersonaSetupDialog(
                     iconKey = draft.suggestedIconKey
                     iconColorKey = draft.suggestedIconColorKey
                 }
-                step = PersonaSetupStep.REVIEW
+                stepName = PersonaSetupStep.REVIEW.name
             }.onFailure { err ->
                 analysisError = err.message ?: "Gemini could not analyze the chat. Please retry."
-                step = PersonaSetupStep.IMPORT_OR_EDIT
+                stepName = PersonaSetupStep.IMPORT_OR_EDIT.name
             }
         }
     }
@@ -260,6 +272,7 @@ internal fun ReplyPersonaSetupDialog(
             tonalElevation = 6.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
             modifier = Modifier
+                .widthIn(max = AdaptiveDialogMaxWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 20.dp)
                 .heightIn(max = 640.dp)
@@ -682,7 +695,7 @@ internal fun ReplyPersonaSetupDialog(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 OutlinedButton(
-                                    onClick = { step = PersonaSetupStep.IMPORT_OR_EDIT },
+                                    onClick = { stepName = PersonaSetupStep.IMPORT_OR_EDIT.name },
                                     shape = RoundedCornerShape(24.dp),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                     modifier = Modifier

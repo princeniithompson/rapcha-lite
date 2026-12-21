@@ -7,12 +7,12 @@ plugins {
 
 android {
   namespace = "com.princeniithompson.rapcha"
-  compileSdk { version = release(36) { minorApiLevel = 1 } }
+  compileSdk = 37
 
   defaultConfig {
     applicationId = "com.princeniithompson.rapcha"
     minSdk = 24
-    targetSdk = 36
+    targetSdk = 37
     versionCode = 33
     versionName = "lean-33"
 
@@ -83,6 +83,9 @@ android {
   testOptions {
     unitTests {
       isIncludeAndroidResources = true
+      all {
+        it.maxHeapSize = "2048m"
+      }
     }
   }
 }
@@ -115,6 +118,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.material.kolor)
   implementation(libs.okhttp)
+  implementation(libs.sceneview)
   constraints {
     // v25: Firebase/Retrofit used to pull these up; pin them to the same versions v24 shipped.
     implementation("com.squareup.okio:okio:3.9.1")

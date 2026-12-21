@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -206,26 +207,52 @@ fun OnboardingTelescopePracticeScreen(
     }
 
     // Drag, guided-demo, and Telescope workspace state
-    var hasUserInteracted by remember { mutableStateOf(false) }
+    var hasUserInteracted by rememberSaveable { mutableStateOf(false) }
     var isDraggingBubble by remember { mutableStateOf(false) }
     var userDragCenter by remember { mutableStateOf(Offset.Zero) }
     var isHoveringMessage by remember { mutableStateOf(false) }
-    var isMessageLocked by remember { mutableStateOf(false) }
+    var isMessageLocked by rememberSaveable { mutableStateOf(false) }
 
     // 3-cycle guided demo state
     var isDemoMagnifierActive by remember { mutableStateOf(false) }
     var isDemoHighlightActive by remember { mutableStateOf(false) }
     val demoProgress = remember { Animatable(0f) }
 
+    // Saveable mirrors of key TelescopeWorkspaceContent fields so rotation preserves generated output
+    var savedActiveModuleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedCardTitle by rememberSaveable { mutableStateOf("") }
+    var savedResultText by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+
     // Live TelescopeWorkspaceContent state
     var workspaceState by remember {
-        mutableStateOf(TelescopeActionUiState(sourceText = sampleIncomingMessage))
+        mutableStateOf(
+            TelescopeActionUiState(
+                sourceText = sampleIncomingMessage,
+                activeModuleId = savedActiveModuleId,
+                cardTitle = savedCardTitle,
+                isLoading = false,
+                resultText = savedResultText,
+                errorMessage = savedErrorMessage
+            )
+        )
+    }
+    LaunchedEffect(
+        workspaceState.activeModuleId,
+        workspaceState.cardTitle,
+        workspaceState.resultText,
+        workspaceState.errorMessage
+    ) {
+        savedActiveModuleId = workspaceState.activeModuleId
+        savedCardTitle = workspaceState.cardTitle
+        savedResultText = workspaceState.resultText
+        savedErrorMessage = workspaceState.errorMessage
     }
     var lastRequest by remember { mutableStateOf<TextActionRequest?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
 
-    var insertedReply by remember { mutableStateOf<String?>(null) }
-    var practiceDone by remember { mutableStateOf(false) }
+    var insertedReply by rememberSaveable { mutableStateOf<String?>(null) }
+    var practiceDone by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -445,15 +472,23 @@ fun OnboardingTelescopePracticeScreen(
     val latestStageSize by rememberUpdatedState(stageSize)
     val latestMessageRect by rememberUpdatedState(messageRectInStage)
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(OnboardingCreamBackground)
             .testTag("onboarding_telescope_practice_screen")
     ) {
+        val isShortWindow = maxHeight < 480.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (isShortWindow) {
+                        Modifier.verticalScroll(rememberScrollState())
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -505,13 +540,18 @@ fun OnboardingTelescopePracticeScreen(
 
             // Interactive Chat Stage (fixed coordinate frame -> zero drag jitter)
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coords ->
-                        stageBoundsInRoot = coords.boundsInRoot()
-                        stageSize = coords.size
-                    }
+                modifier = (if (isShortWindow) {
+                    Modifier
+                        .height(340.dp)
+                        .fillMaxWidth()
+                } else {
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                }).onGloballyPositioned { coords ->
+                    stageBoundsInRoot = coords.boundsInRoot()
+                    stageSize = coords.size
+                }
             ) {
                 // 1. Mini Chat Card
                 Card(

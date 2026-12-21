@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,12 +74,13 @@ fun OnboardingNotificationScreen(
     onRetryKeySetup: () -> Unit = {},
     onOpenGoogleBrowser: (() -> Unit)? = null,
     onContinueAnyway: (() -> Unit)? = null,
-    activationTimeoutMs: Long = 22_000L
+    activationTimeoutMs: Long = 22_000L,
+    initialShowAllSet: Boolean = false
 ) {
-    var showAllSet by remember { mutableStateOf(false) }
-    var waitingForKeyToFinish by remember { mutableStateOf(false) }
+    var showAllSet by rememberSaveable { mutableStateOf(initialShowAllSet) }
+    var waitingForKeyToFinish by rememberSaveable { mutableStateOf(false) }
     var sawActivatingWhileWaiting by remember { mutableStateOf(false) }
-    var timedOutWaiting by remember { mutableStateOf(false) }
+    var timedOutWaiting by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(waitingForKeyToFinish, isApiKeyReady) {
         if (waitingForKeyToFinish && isApiKeyReady) {
@@ -131,27 +133,35 @@ fun OnboardingNotificationScreen(
         showAllSet = true
     }
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(OnboardingCreamBackground)
             .padding(horizontal = 24.dp)
             .testTag("onboarding_notification_screen")
     ) {
+        val isShortWindow = maxHeight < 520.dp
         if (!showAllSet) {
             // Notification Screen: "Don't speak into the void" (Screenshot_20261010-025245)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if (isShortWindow) {
+                            Modifier.verticalScroll(rememberScrollState())
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(if (isShortWindow) 14.dp else 28.dp))
 
                 Text(
                     text = "Don't speak into the void",
                     fontFamily = EditorialSerifFontFamily,
-                    fontSize = 32.sp,
+                    fontSize = if (isShortWindow) 26.sp else 32.sp,
                     fontWeight = FontWeight.Normal,
                     color = OnboardingInkBlack,
                     textAlign = TextAlign.Center
@@ -170,9 +180,15 @@ fun OnboardingNotificationScreen(
 
                 // Illustration in Center
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+                    modifier = if (isShortWindow) {
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp)
+                    } else {
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    },
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -182,14 +198,14 @@ fun OnboardingNotificationScreen(
                         Card(
                             shape = CircleShape,
                             colors = CardDefaults.cardColors(containerColor = Color(0xFFFDE8E8)),
-                            modifier = Modifier.size(160.dp)
+                            modifier = Modifier.size(if (isShortWindow) 112.dp else 160.dp)
                         ) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.Notifications,
                                     contentDescription = "Notifications",
                                     tint = Color(0xFFE53935),
-                                    modifier = Modifier.size(72.dp)
+                                    modifier = Modifier.size(if (isShortWindow) 52.dp else 72.dp)
                                 )
                             }
                         }

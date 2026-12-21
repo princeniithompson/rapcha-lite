@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -42,16 +43,24 @@ fun OnboardingIntroScreen(
     onNext: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(OnboardingCreamBackground)
             .padding(horizontal = 24.dp)
             .testTag("onboarding_intro_screen")
     ) {
+        val isShortWindow = maxHeight < 460.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (isShortWindow) {
+                        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -63,9 +72,15 @@ fun OnboardingIntroScreen(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                 ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = if (isShortWindow) {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                }
             ) {
                 androidx.compose.foundation.layout.BoxWithConstraints(
                     modifier = Modifier.fillMaxSize()
@@ -87,7 +102,7 @@ fun OnboardingIntroScreen(
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(if (isCompact) 180.dp else 260.dp)
+                            .height(if (isCompact) 150.dp else 260.dp)
                             .align(Alignment.BottomCenter)
                     ) {
                         val path = Path().apply {
@@ -125,7 +140,7 @@ fun OnboardingIntroScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(if (isShortWindow) 18.dp else 28.dp))
 
             // Bottom Action Button (Soft dynamic color with crisp border)
             Button(

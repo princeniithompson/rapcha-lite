@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +55,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,15 +81,15 @@ fun DictionaryScreen(
 ) {
     val vocabularyList by CustomVocabularyRepository.vocabulary.collectAsState()
     val pendingCandidates by CustomVocabularyRepository.pendingCandidates.collectAsState()
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
-    var showAddDialog by remember { mutableStateOf(false) }
-    var wordToAdd by remember { mutableStateOf("") }
-    var addError by remember { mutableStateOf<String?>(null) }
+    var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var wordToAdd by rememberSaveable { mutableStateOf("") }
+    var addError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var editingWord by remember { mutableStateOf<String?>(null) }
-    var editedWordValue by remember { mutableStateOf("") }
-    var editError by remember { mutableStateOf<String?>(null) }
+    var editingWord by rememberSaveable { mutableStateOf<String?>(null) }
+    var editedWordValue by rememberSaveable { mutableStateOf("") }
+    var editError by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(draftTerm) {
         val draft = draftTerm?.trim().orEmpty()
@@ -109,8 +112,14 @@ fun DictionaryScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.TopCenter
     ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = AdaptiveContentMaxWidth)
+                .fillMaxSize()
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -535,6 +544,7 @@ fun DictionaryScreen(
                 contentDescription = "Add word",
                 modifier = Modifier.size(28.dp)
             )
+        }
         }
     }
 

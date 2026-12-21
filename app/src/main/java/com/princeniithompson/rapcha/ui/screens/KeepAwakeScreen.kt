@@ -63,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +80,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.princeniithompson.rapcha.service.FloatingBubbleManager
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import com.princeniithompson.rapcha.ui.protection.AccessibilityHealthState
 import com.princeniithompson.rapcha.ui.protection.DeviceHealthStatus
 import com.princeniithompson.rapcha.ui.protection.DeviceProtectionManager
@@ -111,7 +113,7 @@ fun KeepAwakeScreen(
     }
 
     var status by remember { mutableStateOf(DeviceProtectionManager.collectStatus(context)) }
-    var notifPromptAttempts by remember { mutableIntStateOf(0) }
+    var notifPromptAttempts by rememberSaveable { mutableIntStateOf(0) }
 
     val refreshStatus = remember(context) {
         {
@@ -193,7 +195,7 @@ fun KeepAwakeScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 620.dp)
+                    .widthIn(max = AdaptiveContentMaxWidth)
                     .fillMaxSize()
             ) {
                 LazyColumn(

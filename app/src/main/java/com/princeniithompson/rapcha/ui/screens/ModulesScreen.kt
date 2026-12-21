@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +58,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +79,7 @@ import com.princeniithompson.rapcha.data.ModuleItem
 import com.princeniithompson.rapcha.data.TargetLanguageItem
 import com.princeniithompson.rapcha.data.ToneItem
 import com.princeniithompson.rapcha.data.ToneRepository
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
 
 private enum class ModulesSubScreen {
@@ -93,8 +96,10 @@ fun ModulesScreen(
     modifier: Modifier = Modifier,
     drawerAlertCount: Int = 0
 ) {
-    var subScreen by remember { mutableStateOf(ModulesSubScreen.MAIN) }
-    var activeHistoryPersonaId by remember { mutableStateOf<String?>(null) }
+    var subScreenName by rememberSaveable { mutableStateOf(ModulesSubScreen.MAIN.name) }
+    val subScreen = runCatching { ModulesSubScreen.valueOf(subScreenName) }
+        .getOrDefault(ModulesSubScreen.MAIN)
+    var activeHistoryPersonaId by rememberSaveable { mutableStateOf<String?>(null) }
 
     when (subScreen) {
         ModulesSubScreen.MAIN -> {
@@ -102,52 +107,52 @@ fun ModulesScreen(
                 onOpenMenu = onOpenMenu,
                 drawerAlertCount = drawerAlertCount,
                 onConfigureModule = { moduleId ->
-                    subScreen = when (moduleId) {
+                    subScreenName = when (moduleId) {
                         ToneRepository.MODULE_TONE -> ModulesSubScreen.CONFIGURE_TONE
                         ToneRepository.MODULE_TRANSLATE -> ModulesSubScreen.CONFIGURE_LANGUAGE
                         ToneRepository.MODULE_REPLY -> ModulesSubScreen.CONFIGURE_REPLY
                         else -> ModulesSubScreen.MAIN
-                    }
+                    }.name
                 },
                 modifier = modifier
             )
         }
         ModulesSubScreen.CONFIGURE_TONE -> {
-            BackHandler { subScreen = ModulesSubScreen.MAIN }
+            BackHandler { subScreenName = ModulesSubScreen.MAIN.name }
             ConfigureToneScreen(
-                onClose = { subScreen = ModulesSubScreen.MAIN },
+                onClose = { subScreenName = ModulesSubScreen.MAIN.name },
                 modifier = modifier
             )
         }
         ModulesSubScreen.CONFIGURE_LANGUAGE -> {
-            BackHandler { subScreen = ModulesSubScreen.MAIN }
+            BackHandler { subScreenName = ModulesSubScreen.MAIN.name }
             ConfigureTargetLanguageScreen(
-                onClose = { subScreen = ModulesSubScreen.MAIN },
+                onClose = { subScreenName = ModulesSubScreen.MAIN.name },
                 modifier = modifier
             )
         }
         ModulesSubScreen.CONFIGURE_REPLY -> {
-            BackHandler { subScreen = ModulesSubScreen.MAIN }
+            BackHandler { subScreenName = ModulesSubScreen.MAIN.name }
             ConfigureReplyScreen(
-                onClose = { subScreen = ModulesSubScreen.MAIN },
+                onClose = { subScreenName = ModulesSubScreen.MAIN.name },
                 onOpenPersonaHistory = { personaId ->
                     activeHistoryPersonaId = personaId
-                    subScreen = ModulesSubScreen.PERSONA_HISTORY
+                    subScreenName = ModulesSubScreen.PERSONA_HISTORY.name
                 },
                 modifier = modifier
             )
         }
         ModulesSubScreen.PERSONA_HISTORY -> {
-            BackHandler { subScreen = ModulesSubScreen.CONFIGURE_REPLY }
+            BackHandler { subScreenName = ModulesSubScreen.CONFIGURE_REPLY.name }
             val personaId = activeHistoryPersonaId
             if (personaId != null) {
                 PersonaHistoryCoachScreen(
                     personaId = personaId,
-                    onBack = { subScreen = ModulesSubScreen.CONFIGURE_REPLY },
+                    onBack = { subScreenName = ModulesSubScreen.CONFIGURE_REPLY.name },
                     modifier = modifier
                 )
             } else {
-                subScreen = ModulesSubScreen.CONFIGURE_REPLY
+                subScreenName = ModulesSubScreen.CONFIGURE_REPLY.name
             }
         }
     }
@@ -166,10 +171,10 @@ private fun ModulesMainContent(
     var workingOrderIds by remember { mutableStateOf(allModules.map { it.id }) }
     val reorderHistory = remember { ReorderHistoryStack() }
     var orderBeforeDrag by remember { mutableStateOf<List<String>>(emptyList()) }
-    var selectedModuleId by remember { mutableStateOf<String?>(null) }
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var editingModule by remember { mutableStateOf<ModuleItem?>(null) }
-    var deletingModule by remember { mutableStateOf<ModuleItem?>(null) }
+    var selectedModuleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var editingModuleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingModuleId by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Page-scoped Undo/Redo: while on Modules page, user can undo/redo freely.
     // Once user leaves Modules page (switches tab or opens sub-page), auto-save & clear history.
@@ -197,6 +202,12 @@ private fun ModulesMainContent(
     val selectedModule = remember(orderedModules, selectedModuleId) {
         orderedModules.firstOrNull { it.id == selectedModuleId }
     }
+    val editingModule = remember(orderedModules, editingModuleId) {
+        editingModuleId?.let { id -> orderedModules.firstOrNull { it.id == id } }
+    }
+    val deletingModule = remember(orderedModules, deletingModuleId) {
+        deletingModuleId?.let { id -> orderedModules.firstOrNull { it.id == id } }
+    }
     val chipItems = remember(orderedModules) {
         orderedModules.map { mod ->
             val effectiveIconKey = when {
@@ -218,7 +229,7 @@ private fun ModulesMainContent(
     val canUndo = reorderHistory.canUndo
     val canRedo = reorderHistory.canRedo
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -228,8 +239,14 @@ private fun ModulesMainContent(
             ) {
                 selectedModuleId = null
             }
-            .padding(horizontal = 20.dp)
             .testTag("modules_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = AdaptiveContentMaxWidth)
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Rapcha top app bar with compact top-right Undo / Redo arrows
@@ -302,8 +319,8 @@ private fun ModulesMainContent(
                 selectedModule?.let { module ->
                     ModuleInspectorCard(
                         module = module,
-                        onDelete = { deletingModule = module },
-                        onEdit = { editingModule = module },
+                        onDelete = { deletingModuleId = module.id },
+                        onEdit = { editingModuleId = module.id },
                         onConfigure = { onConfigureModule(module.id) },
                         onToggleEnabled = {
                             ToneRepository.setModuleEnabled(module.id, !module.enabled)
@@ -376,6 +393,7 @@ private fun ModulesMainContent(
             modifier = Modifier.padding(top = 8.dp, bottom = 18.dp)
         )
     }
+    }
 
     if (showCreateDialog) {
         ItemEditorModalDialog(
@@ -411,10 +429,10 @@ private fun ModulesMainContent(
             isDuplicateName = { candidate ->
                 ToneRepository.isModuleNameDuplicate(candidate, excludeId = target.id)
             },
-            onDismiss = { editingModule = null },
+            onDismiss = { editingModuleId = null },
             onConfirm = { name, query, emoji, iconKey, colorKey ->
                 if (ToneRepository.editCustomModule(target.id, name, query, emoji, iconKey, colorKey)) {
-                    editingModule = null
+                    editingModuleId = null
                 }
             }
         )
@@ -424,11 +442,11 @@ private fun ModulesMainContent(
         ConfirmDeleteItemDialog(
             itemType = "module",
             itemName = target.name,
-            onDismiss = { deletingModule = null },
+            onDismiss = { deletingModuleId = null },
             onConfirm = {
                 ToneRepository.deleteCustomModule(target.id)
                 if (selectedModuleId == target.id) selectedModuleId = null
-                deletingModule = null
+                deletingModuleId = null
             }
         )
     }
@@ -624,10 +642,10 @@ private fun ConfigureToneScreen(
     var orderedIds by remember { mutableStateOf(repoTones.map { it.id }) }
     val reorderHistory = remember { ReorderHistoryStack() }
     var orderBeforeDrag by remember { mutableStateOf<List<String>>(emptyList()) }
-    var selectedId by remember { mutableStateOf<String?>(null) }
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var editingTone by remember { mutableStateOf<ToneItem?>(null) }
-    var deletingTone by remember { mutableStateOf<ToneItem?>(null) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var editingToneId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingToneId by rememberSaveable { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -652,6 +670,12 @@ private fun ConfigureToneScreen(
     }
     val selectedTone = remember(displayTones, selectedId) {
         displayTones.firstOrNull { it.id == selectedId }
+    }
+    val editingTone = remember(displayTones, editingToneId) {
+        editingToneId?.let { id -> displayTones.firstOrNull { it.id == id } }
+    }
+    val deletingTone = remember(displayTones, deletingToneId) {
+        deletingToneId?.let { id -> displayTones.firstOrNull { it.id == id } }
     }
 
     SubConfigChipCloudScaffold(
@@ -705,8 +729,8 @@ private fun ConfigureToneScreen(
             }
             ToneRepository.reorderTones(finalIds)
         },
-        onEditSelected = { editingTone = selectedTone },
-        onDeleteSelected = { deletingTone = selectedTone },
+        onEditSelected = { editingToneId = selectedTone?.id },
+        onDeleteSelected = { deletingToneId = selectedTone?.id },
         onToggleSelected = {
             selectedTone?.let { ToneRepository.setToneEnabled(it.id, !it.enabled) }
         },
@@ -755,10 +779,10 @@ private fun ConfigureToneScreen(
             isDuplicateName = { candidate ->
                 ToneRepository.isToneNameDuplicate(candidate, excludeId = target.id)
             },
-            onDismiss = { editingTone = null },
+            onDismiss = { editingToneId = null },
             onConfirm = { name, instruction, emoji, iconKey, colorKey ->
                 if (ToneRepository.editCustomTone(target.id, name, instruction, emoji, iconKey, colorKey)) {
-                    editingTone = null
+                    editingToneId = null
                 }
             }
         )
@@ -768,11 +792,11 @@ private fun ConfigureToneScreen(
         ConfirmDeleteItemDialog(
             itemType = "tone",
             itemName = target.name,
-            onDismiss = { deletingTone = null },
+            onDismiss = { deletingToneId = null },
             onConfirm = {
                 ToneRepository.deleteCustomTone(target.id)
                 if (selectedId == target.id) selectedId = null
-                deletingTone = null
+                deletingToneId = null
             }
         )
     }
@@ -793,10 +817,10 @@ private fun ConfigureTargetLanguageScreen(
     var orderedIds by remember { mutableStateOf(repoLanguages.map { it.id }) }
     val reorderHistory = remember { ReorderHistoryStack() }
     var orderBeforeDrag by remember { mutableStateOf<List<String>>(emptyList()) }
-    var selectedId by remember { mutableStateOf<String?>(null) }
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var editingLang by remember { mutableStateOf<TargetLanguageItem?>(null) }
-    var deletingLang by remember { mutableStateOf<TargetLanguageItem?>(null) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var editingLangId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingLangId by rememberSaveable { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -821,6 +845,12 @@ private fun ConfigureTargetLanguageScreen(
     }
     val selectedLang = remember(displayLanguages, selectedId) {
         displayLanguages.firstOrNull { it.id == selectedId }
+    }
+    val editingLang = remember(displayLanguages, editingLangId) {
+        editingLangId?.let { id -> displayLanguages.firstOrNull { it.id == id } }
+    }
+    val deletingLang = remember(displayLanguages, deletingLangId) {
+        deletingLangId?.let { id -> displayLanguages.firstOrNull { it.id == id } }
     }
 
     SubConfigChipCloudScaffold(
@@ -865,8 +895,8 @@ private fun ConfigureTargetLanguageScreen(
             }
             ToneRepository.reorderLanguages(finalIds)
         },
-        onEditSelected = { editingLang = selectedLang },
-        onDeleteSelected = { deletingLang = selectedLang },
+        onEditSelected = { editingLangId = selectedLang?.id },
+        onDeleteSelected = { deletingLangId = selectedLang?.id },
         onToggleSelected = {
             selectedLang?.let { ToneRepository.setLanguageEnabled(it.id, !it.enabled) }
         },
@@ -910,10 +940,10 @@ private fun ConfigureTargetLanguageScreen(
             isDuplicateName = { candidate ->
                 ToneRepository.isLanguageNameDuplicate(candidate, excludeId = target.id)
             },
-            onDismiss = { editingLang = null },
+            onDismiss = { editingLangId = null },
             onConfirm = { name, instruction, _, _, _ ->
                 if (ToneRepository.editCustomLanguage(target.id, name, instruction)) {
-                    editingLang = null
+                    editingLangId = null
                 }
             }
         )
@@ -923,11 +953,11 @@ private fun ConfigureTargetLanguageScreen(
         ConfirmDeleteItemDialog(
             itemType = "language",
             itemName = target.name,
-            onDismiss = { deletingLang = null },
+            onDismiss = { deletingLangId = null },
             onConfirm = {
                 ToneRepository.deleteCustomLanguage(target.id)
                 if (selectedId == target.id) selectedId = null
-                deletingLang = null
+                deletingLangId = null
             }
         )
     }
@@ -963,7 +993,7 @@ private fun SubConfigChipCloudScaffold(
     testTagPrefix: String,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -971,8 +1001,14 @@ private fun SubConfigChipCloudScaffold(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() }
             ) { onClearSelection() }
-            .padding(horizontal = 20.dp)
             .testTag("${testTagPrefix}_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = AdaptiveContentMaxWidth)
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Top bar: Close (X) + Title + Top-right Undo / Redo arrows
@@ -1171,6 +1207,7 @@ private fun SubConfigChipCloudScaffold(
                 fontWeight = FontWeight.Bold
             )
         }
+    }
     }
 }
 

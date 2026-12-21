@@ -2,6 +2,7 @@ package com.princeniithompson.rapcha.service.floating
 
 import android.animation.TimeInterpolator
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -10,6 +11,82 @@ import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+
+internal object OverlayDisplayMetrics {
+    fun screenSizePx(context: Context, windowManager: WindowManager? = null): Pair<Int, Int> {
+        val wm = windowManager ?: (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val bounds = wm?.currentWindowMetrics?.bounds
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val dm = context.resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+}
+
+internal object CollapsedBubbleBoundsMath {
+    fun restingX(
+        screenWidthPx: Int,
+        windowSizePx: Int,
+        density: Float,
+        snappedToRight: Boolean
+    ): Int {
+        val windowPaddingPx = (BubbleChromeGeometry.WINDOW_PADDING_DP * density).toInt()
+        val edgeMarginPx = (BubbleChromeGeometry.EDGE_MARGIN_DP * density).toInt()
+        val maxValidX = (screenWidthPx - windowSizePx).coerceAtLeast(0)
+        return if (snappedToRight) {
+            (screenWidthPx - windowSizePx - edgeMarginPx + windowPaddingPx).coerceIn(0, maxValidX)
+        } else {
+            (edgeMarginPx - windowPaddingPx).coerceIn(0, maxValidX)
+        }
+    }
+
+    fun tuckedX(
+        screenWidthPx: Int,
+        windowSizePx: Int,
+        snappedToRight: Boolean
+    ): Int {
+        return if (snappedToRight) {
+            screenWidthPx - (windowSizePx / 2)
+        } else {
+            -(windowSizePx / 2)
+        }
+    }
+
+    fun clampY(
+        currentY: Int,
+        windowHeightPx: Int,
+        screenHeightPx: Int,
+        density: Float
+    ): Int {
+        val topY = (36 * density).toInt()
+        val maxY = (screenHeightPx - windowHeightPx - (16 * density).toInt()).coerceAtLeast(topY)
+        return currentY.coerceIn(topY, maxY)
+    }
+
+    fun clampForDisplayChange(
+        currentY: Int,
+        windowSizePx: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        density: Float,
+        snappedToRight: Boolean,
+        halfTucked: Boolean
+    ): Pair<Int, Int> {
+        val nextX = if (halfTucked) {
+            tuckedX(screenWidthPx, windowSizePx, snappedToRight)
+        } else {
+            restingX(screenWidthPx, windowSizePx, density, snappedToRight)
+        }
+        val nextY = clampY(currentY, windowSizePx, screenHeightPx, density)
+        return nextX to nextY
+    }
+}
 
 object OverlayVerticalPositionMath {
     fun resolveY(
@@ -302,6 +379,7 @@ class FloatingDragSnapHandler(private val context: Context) {
         private const val DEFAULT_IME_OFFSET_DP = 12f
         private const val MIN_GAP_ABOVE_IME_DP = 4f
         private const val SPRING_SNAP_MS = 240L
+        private const val EXPANDED_SPRING_SNAP_MS = 360L
         private const val WAKE_TUCK_ANIM_MS = 240L
         private const val SLEEP_TUCK_ANIM_MS = 220L
 
@@ -314,7 +392,31 @@ class FloatingDragSnapHandler(private val context: Context) {
         const val PREF_COMPACT_Y_RATIO = "compact_pos_y_ratio"
 
         const val PREF_ORIGINAL_HAS_CUSTOM_POS = "original_has_custom_pos"
+        const val PREF_ORIGINAL_X_RATIO = "original_pos_x_ratio"
         const val PREF_ORIGINAL_Y_RATIO = "original_pos_y_ratio"
+    }
+
+    /**
+     * Smooth underdamped spring curve (1 - e^(-d*t) * cos(w*t), normalized to f(0)=0, f(1)=1).
+     * Gives Mini, Pixel Glow, and Original containers a crisp Wispr Flow / Google Voice Bar
+     * bounce into the nearest edge on drag release, running once and stopping cleanly.
+     */
+    private class DampedSpringInterpolator(
+        private val damping: Float = 6.5f,
+        private val omega: Float = 7.6f
+    ) : TimeInterpolator {
+        private val endValue: Float =
+            1f - (kotlin.math.exp(-damping.toDouble()) * kotlin.math.cos(omega.toDouble())).toFloat()
+
+        override fun getInterpolation(input: Float): Float {
+            if (input <= 0f) return 0f
+            if (input >= 1f) return 1f
+            val raw = 1f - (
+                kotlin.math.exp((-damping * input).toDouble()) *
+                    kotlin.math.cos((omega * input).toDouble())
+                ).toFloat()
+            return if (endValue > 0.001f) raw / endValue else input
+        }
     }
 
     enum class SettlePosition { TOP, BOTTOM }
@@ -355,6 +457,9 @@ class FloatingDragSnapHandler(private val context: Context) {
     var hasOriginalCustomPos = false
         private set
 
+    var originalXRatio = 0.5f
+        private set
+
     var originalYRatio = 0.52f
         private set
 
@@ -374,9 +479,8 @@ class FloatingDragSnapHandler(private val context: Context) {
         } catch (_: Exception) {
             SettlePosition.BOTTOM
         }
-        val displayMetrics = context.resources.displayMetrics
-        val density = displayMetrics.density
-        val screenHeight = displayMetrics.heightPixels
+        val density = context.resources.displayMetrics.density
+        val (_, screenHeight) = OverlayDisplayMetrics.screenSizePx(context)
         val defaultY = (screenHeight * 0.52f).toInt()
         savedY = prefs.getInt("bubble_pos_y", defaultY)
         val defaultImeOffset = (DEFAULT_IME_OFFSET_DP * density).toInt()
@@ -392,6 +496,7 @@ class FloatingDragSnapHandler(private val context: Context) {
         compactYRatio = prefs.getFloat(PREF_COMPACT_Y_RATIO, 0.52f).coerceIn(0f, 1f)
 
         hasOriginalCustomPos = prefs.getBoolean(PREF_ORIGINAL_HAS_CUSTOM_POS, false)
+        originalXRatio = prefs.getFloat(PREF_ORIGINAL_X_RATIO, 0.5f).coerceIn(0f, 1f)
         originalYRatio = prefs.getFloat(PREF_ORIGINAL_Y_RATIO, 0.52f).coerceIn(0f, 1f)
     }
 
@@ -434,6 +539,26 @@ class FloatingDragSnapHandler(private val context: Context) {
             .putBoolean(PREF_COMPACT_HAS_CUSTOM_POS, true)
             .putFloat(PREF_COMPACT_X_RATIO, rx)
             .putFloat(PREF_COMPACT_Y_RATIO, ry)
+            .apply()
+    }
+
+    /**
+     * Persists Original (Words) container's exact full-screen position independently.
+     */
+    fun saveOriginalPosition(
+        x: Int,
+        y: Int,
+        bounds: PixelGlowPositionMath.FloatBounds
+    ) {
+        val (rx, ry) = PixelGlowPositionMath.toRatios(x, y, bounds)
+        hasOriginalCustomPos = true
+        originalXRatio = rx
+        originalYRatio = ry
+        context.getSharedPreferences("voxstream_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_ORIGINAL_HAS_CUSTOM_POS, true)
+            .putFloat(PREF_ORIGINAL_X_RATIO, rx)
+            .putFloat(PREF_ORIGINAL_Y_RATIO, ry)
             .apply()
     }
 
@@ -487,33 +612,45 @@ class FloatingDragSnapHandler(private val context: Context) {
     }
 
     fun getCollapsedRestingX(windowSize: Int): Int {
-        val displayMetrics = context.resources.displayMetrics
-        val screenWidth = displayMetrics.widthPixels
-        val density = displayMetrics.density
-        val windowPaddingPx = (BubbleChromeGeometry.WINDOW_PADDING_DP * density).toInt()
-        val edgeMarginPx = (BubbleChromeGeometry.EDGE_MARGIN_DP * density).toInt()
-        return if (isSnappedToRight) {
-            (screenWidth - windowSize - edgeMarginPx + windowPaddingPx).coerceAtLeast(0)
-        } else {
-            (edgeMarginPx - windowPaddingPx).coerceAtLeast(0)
-        }
+        val (screenWidth, _) = OverlayDisplayMetrics.screenSizePx(context)
+        val density = context.resources.displayMetrics.density
+        return CollapsedBubbleBoundsMath.restingX(
+            screenWidthPx = screenWidth,
+            windowSizePx = windowSize,
+            density = density,
+            snappedToRight = isSnappedToRight
+        )
     }
 
-    @Suppress("UNUSED_PARAMETER")
     fun resolveYForWindow(
         windowHeightPx: Int,
         isExpanded: Boolean,
         imeTopPx: Int = currentImeTopPx
     ): Int {
-        val displayMetrics = context.resources.displayMetrics
-        val screenHeight = displayMetrics.heightPixels
-        val density = displayMetrics.density
+        val (_, screenHeight) = OverlayDisplayMetrics.screenSizePx(context)
+        val density = context.resources.displayMetrics.density
+        if (!isExpanded) {
+            // Collapsed lifesaver bubble crosses and rests anywhere vertically (including
+            // over the keyboard area) so opening or closing the keyboard never causes vertical jumps.
+            return CollapsedBubbleBoundsMath.clampY(
+                currentY = savedY,
+                windowHeightPx = windowHeightPx,
+                screenHeightPx = screenHeight,
+                density = density
+            )
+        }
         val topY = (36 * density).toInt()
-        // Both collapsed and expanded overlays cross and rest anywhere vertically (including
-        // over the keyboard area) so opening or closing the keyboard never causes vertical shifts.
-        val maxY = (screenHeight - windowHeightPx - (16 * density).toInt())
-            .coerceAtLeast(topY)
-        return savedY.coerceIn(topY, maxY)
+        val fallbackMaxY = (screenHeight - windowHeightPx - (16 * density).toInt()).coerceAtLeast(topY)
+        val minGapAboveImePx = (MIN_GAP_ABOVE_IME_DP * density).toInt()
+        return OverlayVerticalPositionMath.resolveY(
+            savedY = savedY,
+            imeTopPx = imeTopPx,
+            savedOffsetAboveImePx = savedOffsetAboveImePx,
+            windowHeightPx = windowHeightPx,
+            topY = topY,
+            fallbackMaxY = fallbackMaxY,
+            minGapAboveImePx = minGapAboveImePx
+        )
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -524,12 +661,11 @@ class FloatingDragSnapHandler(private val context: Context) {
         lp: WindowManager.LayoutParams,
         windowManager: WindowManager?,
         overlayView: View?,
-        freeVerticalDrag: Boolean = true
+        freeVerticalDrag: Boolean = true,
+        activeChrome: BubbleChromeStyle? = null
     ) {
-        val displayMetrics = context.resources.displayMetrics
-        val screenHeight = displayMetrics.heightPixels
-        val screenWidth = displayMetrics.widthPixels
-        val density = displayMetrics.density
+        val (screenWidth, screenHeight) = OverlayDisplayMetrics.screenSizePx(context, windowManager)
+        val density = context.resources.displayMetrics.density
 
         val topY = (32 * density).toInt()
         val estWindowHeightPx = when {
@@ -547,9 +683,15 @@ class FloatingDragSnapHandler(private val context: Context) {
         lp.y = (lp.y + dy.toInt()).coerceIn(topY, maxY)
 
         val matchParent = lp.width == WindowManager.LayoutParams.MATCH_PARENT
-        val lockX = OverlayDragMath.locksHorizontal(isExpanded, matchParent)
-        val windowWidth = if (matchParent) screenWidth else lp.width.coerceAtLeast(1)
-        lp.x = OverlayDragMath.nextX(lp.x, dx.toInt(), screenWidth, windowWidth, lockX)
+        val isOriginalCentered = isExpanded && activeChrome == BubbleChromeStyle.ORIGINAL
+        if (isOriginalCentered && !matchParent) {
+            val windowWidth = lp.width.coerceAtLeast(1)
+            lp.x = ((screenWidth - windowWidth) / 2).coerceAtLeast(0)
+        } else {
+            val lockX = OverlayDragMath.locksHorizontal(isExpanded, matchParent || isOriginalCentered)
+            val windowWidth = if (matchParent) screenWidth else lp.width.coerceAtLeast(1)
+            lp.x = OverlayDragMath.nextX(lp.x, dx.toInt(), screenWidth, windowWidth, lockX)
+        }
 
         if (lp.x == oldX && lp.y == oldY) return
 
@@ -567,12 +709,11 @@ class FloatingDragSnapHandler(private val context: Context) {
         overlayView: View?,
         releaseRawX: Float? = null,
         releaseRawY: Float? = null,
+        activeChrome: BubbleChromeStyle? = null,
         onComplete: () -> Unit
     ) {
-        val displayMetrics = context.resources.displayMetrics
-        val screenWidth = displayMetrics.widthPixels
-        val screenHeight = displayMetrics.heightPixels
-        val density = displayMetrics.density
+        val (screenWidth, screenHeight) = OverlayDisplayMetrics.screenSizePx(context, windowManager)
+        val density = context.resources.displayMetrics.density
         val topY = (36 * density).toInt()
         val estWindowHeightPx = when {
             lp.height > 0 -> lp.height
@@ -612,9 +753,11 @@ class FloatingDragSnapHandler(private val context: Context) {
                 onComplete = onComplete
             )
             return
-        } else if (lp.width != WindowManager.LayoutParams.MATCH_PARENT) {
+        } else if (activeChrome == BubbleChromeStyle.COMPACT ||
+            (activeChrome == null && lp.width != WindowManager.LayoutParams.MATCH_PARENT)
+        ) {
             // Compact (Mini): stay at the exact (x, y) where dropped across the entire screen
-            // (including right over the keyboard) without snapping back to an edge.
+            // without snapping back to an edge.
             val windowWidth = lp.width.coerceAtLeast(1)
             val bounds = PixelGlowPositionMath.FloatBounds(
                 minX = 0,
@@ -624,11 +767,15 @@ class FloatingDragSnapHandler(private val context: Context) {
             )
             saveCompactPosition(lp.x, lp.y, bounds)
         } else {
-            // Original (Words): full-width, stays at the exact Y where dropped (including over keyboard).
+            // Original (Words): centered horizontally, stays at the dropped vertical ratio.
             val prevX = lp.x
-            lp.x = 0
+            lp.x = if (lp.width == WindowManager.LayoutParams.MATCH_PARENT) {
+                0
+            } else {
+                ((screenWidth - lp.width.coerceAtLeast(1)) / 2).coerceAtLeast(0)
+            }
             saveOriginalPositionY(lp.y, minY = topY, maxY = maxY)
-            if (prevX != 0) {
+            if (prevX != lp.x) {
                 try {
                     windowManager?.updateViewLayout(overlayView, lp)
                 } catch (e: Exception) {
@@ -638,6 +785,32 @@ class FloatingDragSnapHandler(private val context: Context) {
         }
 
         onComplete()
+    }
+
+    /**
+     * Springs an expanded voice-typing container (Mini, Pixel Glow, or Original) smoothly to its
+     * resolved edge/safe target with a lively physical bounce on release.
+     */
+    fun animateExpandedSpringSnap(
+        lp: WindowManager.LayoutParams,
+        windowManager: WindowManager?,
+        overlayView: View?,
+        targetX: Int,
+        targetY: Int,
+        durationMs: Long = EXPANDED_SPRING_SNAP_MS,
+        onComplete: () -> Unit = {}
+    ) {
+        animateWindowTo(
+            lp = lp,
+            windowManager = windowManager,
+            overlayView = overlayView,
+            targetX = targetX,
+            targetY = targetY,
+            allowOffscreenX = true,
+            durationMs = durationMs,
+            interpolator = DampedSpringInterpolator(),
+            onComplete = onComplete
+        )
     }
 
     /**
@@ -680,17 +853,12 @@ class FloatingDragSnapHandler(private val context: Context) {
         onProgress: (Float) -> Unit = {},
         onComplete: () -> Unit = {}
     ) {
-        val displayMetrics = context.resources.displayMetrics
-        val screenWidth = displayMetrics.widthPixels
-        val density = displayMetrics.density
+        val (screenWidth, _) = OverlayDisplayMetrics.screenSizePx(context, windowManager)
+        val density = context.resources.displayMetrics.density
         val windowSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
 
         val targetX = if (tucked) {
-            if (isSnappedToRight) {
-                screenWidth - (windowSize / 2)
-            } else {
-                -(windowSize / 2)
-            }
+            CollapsedBubbleBoundsMath.tuckedX(screenWidth, windowSize, isSnappedToRight)
         } else {
             getCollapsedRestingX(windowSize)
         }
@@ -739,7 +907,7 @@ class FloatingDragSnapHandler(private val context: Context) {
             onComplete()
             return
         }
-        val screenWidth = context.resources.displayMetrics.widthPixels
+        val (screenWidth, _) = OverlayDisplayMetrics.screenSizePx(context, windowManager)
         val totalDistX = (targetX - startX).toFloat()
         val totalDistY = (targetY - startY).toFloat()
         val safeDuration = durationMs.coerceAtLeast(16L)

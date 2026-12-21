@@ -38,7 +38,7 @@ class MainActivityLaunchTest {
         assertFalse(ThemeRepository.isDarkTheme.value)
 
         // Open the Hamburger menu drawer and navigate to Settings where Color mode tiles live.
-        rule.onNodeWithContentDescription("Open Settings Menu").performClick()
+        rule.onNodeWithTag("hamburger_menu_button").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("drawer_settings_row").performClick()
         rule.waitForIdle()
@@ -82,7 +82,7 @@ class MainActivityLaunchTest {
         rule.waitForIdle()
 
         // Open Hamburger drawer
-        rule.onNodeWithContentDescription("Open Settings Menu").performClick()
+        rule.onNodeWithTag("hamburger_menu_button").performClick()
         rule.waitForIdle()
 
         // Verify Profile card (with avatar status dot) & standalone usage lines render cleanly
@@ -103,7 +103,7 @@ class MainActivityLaunchTest {
         rule.waitForIdle()
 
         // Re-open Hamburger drawer and tap Profile Card -> opens AccountScreen
-        rule.onNodeWithContentDescription("Open Settings Menu").performClick()
+        rule.onNodeWithTag("hamburger_menu_button").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("drawer_profile_card").performScrollTo().performClick()
         rule.waitForIdle()
@@ -113,7 +113,7 @@ class MainActivityLaunchTest {
         rule.waitForIdle()
 
         // Re-open Hamburger drawer and tap pinned bottom Settings row -> opens AppSettingsScreen
-        rule.onNodeWithContentDescription("Open Settings Menu").performClick()
+        rule.onNodeWithTag("hamburger_menu_button").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("drawer_settings_row").performClick()
         rule.waitForIdle()

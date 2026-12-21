@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +67,7 @@ fun OnboardingAccessibilityGuideScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var isConnected by remember {
+    var isConnected by rememberSaveable {
         mutableStateOf(isAccessibilityConnected || com.princeniithompson.rapcha.service.FloatingBubbleManager.isAccessibilityServiceEnabled(context))
     }
 
@@ -93,7 +94,7 @@ fun OnboardingAccessibilityGuideScreen(
         }
     }
 
-    var showDisclosureSheet by remember { mutableStateOf(false) }
+    var showDisclosureSheet by rememberSaveable { mutableStateOf(false) }
 
     Box(
         modifier = modifier

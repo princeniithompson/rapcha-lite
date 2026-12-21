@@ -62,6 +62,7 @@ fun FloatingOverlayContent(
     repairKind: A11yRepairKind = A11yRepairKind.NONE,
     lowPower: Boolean = false,
     isDockedAboveKeyboard: Boolean = false,
+    compactLandscape: Boolean = false,
     onRepairClick: () -> Unit = {},
     onRingClick: () -> Unit,
     onCancelClick: () -> Unit,
@@ -102,7 +103,8 @@ fun FloatingOverlayContent(
                                 onLifebuoyClick = onRingClick,
                                 onDragStart = onDragStart,
                                 onDrag = onDrag,
-                                onDragEnd = onDragEnd
+                                onDragEnd = onDragEnd,
+                                compactLandscape = compactLandscape
                             )
                         }
                         BubbleChromeStyle.COMPACT -> {

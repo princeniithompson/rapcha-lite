@@ -40,7 +40,13 @@ class MainActivity : ComponentActivity() {
         com.princeniithompson.rapcha.data.ToneRepository.init(this)
         com.princeniithompson.rapcha.data.OnboardingRepository.init(this)
         FloatingBubbleManager.init(this)
-        consumeIntentExtras(intent)
+        if (savedInstanceState != null) {
+            dictionaryDraft = savedInstanceState.getString(STATE_DICTIONARY_DRAFT)
+            openDestination = savedInstanceState.getString(STATE_OPEN_DESTINATION)
+            vocabCandidateId = savedInstanceState.getString(STATE_VOCAB_CANDIDATE_ID)
+        } else {
+            consumeIntentExtras(intent)
+        }
         enableEdgeToEdge()
         setContent {
             // v25 lean: no haptics anywhere in the app.
@@ -86,6 +92,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        dictionaryDraft?.let { outState.putString(STATE_DICTIONARY_DRAFT, it) }
+        openDestination?.let { outState.putString(STATE_OPEN_DESTINATION, it) }
+        vocabCandidateId?.let { outState.putString(STATE_VOCAB_CANDIDATE_ID, it) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -97,7 +110,7 @@ class MainActivity : ComponentActivity() {
         FloatingBubbleManager.checkPermissions(this)
         FloatingBubbleManager.ensureBubbleRunningAndPromoted(this, source = "user_resume")
         viewModel.refreshPermissions()
-        viewModel.tryAutoInjectFromClipboard()
+        viewModel.onForegroundResumed()
     }
 
     private fun consumeIntentExtras(intent: Intent?) {
@@ -117,5 +130,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_DICTIONARY_DRAFT = "com.princeniithompson.rapcha.extra.DICTIONARY_DRAFT"
+        private const val STATE_DICTIONARY_DRAFT = "state_dictionary_draft"
+        private const val STATE_OPEN_DESTINATION = "state_open_destination"
+        private const val STATE_VOCAB_CANDIDATE_ID = "state_vocab_candidate_id"
     }
 }

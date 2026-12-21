@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddReaction
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -33,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.princeniithompson.rapcha.data.ToneRepository
+import com.princeniithompson.rapcha.ui.components.AdaptiveDialogMaxWidth
 
 internal const val DUPLICATE_NAME_ERROR = "Already exists, please try another one"
 
@@ -79,12 +84,12 @@ internal fun ItemEditorModalDialog(
         iconColorKey: String
     ) -> Unit
 ) {
-    var name by remember { mutableStateOf(initialName.take(ToneRepository.MAX_NAME_LENGTH)) }
-    var body by remember { mutableStateOf(initialBody.take(ToneRepository.MAX_QUERY_LENGTH)) }
-    var iconEmoji by remember { mutableStateOf(initialEmoji) }
-    var iconKey by remember { mutableStateOf(initialIconKey) }
-    var iconColorKey by remember { mutableStateOf(initialColorKey) }
-    var showPicker by remember { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf(initialName.take(ToneRepository.MAX_NAME_LENGTH)) }
+    var body by rememberSaveable { mutableStateOf(initialBody.take(ToneRepository.MAX_QUERY_LENGTH)) }
+    var iconEmoji by rememberSaveable { mutableStateOf(initialEmoji) }
+    var iconKey by rememberSaveable { mutableStateOf(initialIconKey) }
+    var iconColorKey by rememberSaveable { mutableStateOf(initialColorKey) }
+    var showPicker by rememberSaveable { mutableStateOf(false) }
 
     val trimmedName = ToneRepository.sanitizeName(name)
     val trimmedBody = ToneRepository.sanitizeQuery(body)
@@ -103,6 +108,7 @@ internal fun ItemEditorModalDialog(
             tonalElevation = 6.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
             modifier = Modifier
+                .widthIn(max = AdaptiveDialogMaxWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .testTag("item_editor_dialog")
@@ -110,6 +116,7 @@ internal fun ItemEditorModalDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 20.dp)
             ) {
                 Text(

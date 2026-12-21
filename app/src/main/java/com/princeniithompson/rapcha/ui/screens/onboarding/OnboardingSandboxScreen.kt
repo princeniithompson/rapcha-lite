@@ -46,11 +46,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,15 +122,22 @@ fun OnboardingSandboxScreen(
     val coroutineScope = rememberCoroutineScope()
 
     // 1: Tap text box, 2: Tap bubble, 3: Original bubble expanded (recording/finalizing), 4: Result
-    var stepStage by remember { mutableIntStateOf(1) }
-    var typedText by remember { mutableStateOf("") }
-    var liveBubbleTranscript by remember { mutableStateOf("") }
+    var stepStage by rememberSaveable { mutableIntStateOf(1) }
+    var typedText by rememberSaveable { mutableStateOf("") }
+    var liveBubbleTranscript by rememberSaveable { mutableStateOf("") }
     var isRecordingActive by remember { mutableStateOf(false) }
     var isFinalizing by remember { mutableStateOf(false) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var liveAmplitude by remember { mutableFloatStateOf(0f) }
     var usingGeminiLive by remember { mutableStateOf(false) }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
+    var statusNotice by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Never leave the sandbox stuck in recording stage (or auto-restart recording) after activity recreation
+    LaunchedEffect(Unit) {
+        if (stepStage == 3 && !isRecordingActive && !isFinalizing) {
+            stepStage = 2
+        }
+    }
 
     // On-device fallback used ONLY if user taps Record before background Gemini key activation finishes
     val fallbackSpeechManager = remember { OnboardingSpeechManager(context) }
@@ -339,7 +349,9 @@ fun OnboardingSandboxScreen(
             // Upper Section: Chat Input Box and Step Guidance
             Column(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

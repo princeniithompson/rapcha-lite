@@ -95,9 +95,7 @@ import androidx.compose.ui.unit.sp
 import com.princeniithompson.rapcha.R
 import com.princeniithompson.rapcha.data.ApiUsageRepository
 import com.princeniithompson.rapcha.data.ThemeRepository
-import com.princeniithompson.rapcha.data.UserProfileRepository
 import com.princeniithompson.rapcha.ui.components.DrawerStandaloneUsageSection
-import com.princeniithompson.rapcha.ui.components.UserAvatarBadge
 import com.princeniithompson.rapcha.ui.components.elevatedCardBorder
 import com.princeniithompson.rapcha.ui.components.elevatedCardSurfaceColor
 
@@ -176,32 +174,31 @@ internal fun SettingsContent(
     onOpenAnimationSettings: () -> Unit = {}
 ) {
     val isLargeFont = LocalDensity.current.fontScale >= 1.55f
-    val profile by UserProfileRepository.profile.collectAsState()
     val usage by ApiUsageRepository.usage.collectAsState()
 
-    val isApiHealthy = apiKeyConfigured && apiKeyErrorReason.isBlank()
+    val hasApiError = apiKeyErrorReason.isNotBlank()
+    val isApiHealthy = apiKeyConfigured && !hasApiError
     val permissionsNeedAttention = !hasOverlayPermission || !isAccessibilityConnected
     val allSystemsReady = isApiHealthy && !permissionsNeedAttention && !keepAwakeNeedsFix
 
-    val effectiveEmail = signedInEmail.ifBlank { profile.email }
-    val effectiveName = profile.displayName.ifBlank {
-        effectiveEmail.substringBefore("@")
-            .replace('.', ' ')
-            .replace('_', ' ')
-            .trim()
-            .ifBlank { if (isApiHealthy) "Rapcha Account" else "Connect Google account" }
+    val maskedPreview = remember(apiKey, apiKeyConfigured) {
+        if (apiKeyConfigured) {
+            com.princeniithompson.rapcha.core.ClipboardKeyGuard.maskKeyPreview(apiKey)
+        } else {
+            ""
+        }
     }
 
     val cardColor = elevatedCardSurfaceColor()
     val statusDotColor = when {
+        hasApiError -> Color(0xFFDC2626)
         allSystemsReady -> Color(0xFF16A34A)
-        isApiHealthy -> Color(0xFFEA580C)
-        else -> Color(0xFF8E9299)
+        else -> Color(0xFFEA580C)
     }
     val statusDotDescription = when {
-        allSystemsReady -> "Ready to dictate"
-        isApiHealthy -> "Needs attention"
-        else -> "Not ready"
+        hasApiError -> "Key error"
+        allSystemsReady -> "Ready"
+        else -> "Needs setup"
     }
 
     Column(
@@ -261,7 +258,7 @@ internal fun SettingsContent(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 1. Tappable Google Profile Card (leads to AccountScreen) with 14dp avatar status dot
+            // 1. Tappable Key Card (exact drawer card look, Key icon + status dot + chevron)
             Surface(
                 onClick = onOpenAccount,
                 shape = RoundedCornerShape(22.dp),
@@ -280,12 +277,31 @@ internal fun SettingsContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(modifier = Modifier.size(48.dp)) {
-                        UserAvatarBadge(
-                            displayName = effectiveName,
-                            email = effectiveEmail,
-                            avatarFilePath = profile.avatarFilePath,
-                            size = 48.dp
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (hasApiError) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    }
+                                )
+                                .testTag("drawer_key_icon_badge"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = if (hasApiError) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                },
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -302,7 +318,7 @@ internal fun SettingsContent(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = effectiveName,
+                            text = "API key",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 16.sp,
                                 lineHeight = 24.sp
@@ -313,20 +329,18 @@ internal fun SettingsContent(
                             maxLines = if (isLargeFont) 2 else 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (effectiveEmail.isNotBlank()) {
-                            Text(
-                                text = effectiveEmail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Start,
-                                maxLines = if (isLargeFont) 2 else 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = maskedPreview.ifBlank { "Not set" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Start,
+                            maxLines = if (isLargeFont) 2 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "Open account",
+                        contentDescription = "Open API key",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp)
                     )

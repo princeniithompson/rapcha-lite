@@ -277,17 +277,16 @@ object ApiKeyVault {
         _userApiKeyFlow.value = resolvedKey
         refreshVerifiedStateFromPrefs(appCtx, resolvedKey)
 
-        val encEmail = prefs[KEY_GOOGLE_ACCOUNT_EMAIL].orEmpty()
-        val decryptedEmail = if (encEmail.isNotEmpty()) {
+        val hasLegacyEmail = !prefs[KEY_GOOGLE_ACCOUNT_EMAIL].isNullOrEmpty()
+        if (hasLegacyEmail) {
             try {
-                cipherAdapter.decrypt(encEmail).trim()
+                appCtx.rapchaKeyVaultDataStore.edit { mutablePrefs ->
+                    mutablePrefs.remove(KEY_GOOGLE_ACCOUNT_EMAIL)
+                }
             } catch (_: Throwable) {
-                ""
             }
-        } else {
-            ""
         }
-        _googleEmailFlow.value = decryptedEmail
+        _googleEmailFlow.value = ""
     }
 
     suspend fun saveUserApiKey(

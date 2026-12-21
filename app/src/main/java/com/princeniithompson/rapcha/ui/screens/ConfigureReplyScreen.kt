@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +49,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.princeniithompson.rapcha.data.ReplyPersona
 import com.princeniithompson.rapcha.data.ReplyPersonaRepository
+import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 
 @Composable
 internal fun ConfigureReplyScreen(
@@ -82,10 +85,10 @@ internal fun ConfigureReplyScreen(
     var orderedIds by remember { mutableStateOf(repoOrderIds) }
     val reorderHistory = remember { ReorderHistoryStack() }
     var orderBeforeDrag by remember { mutableStateOf<List<String>>(emptyList()) }
-    var selectedId by remember { mutableStateOf<String?>(null) }
-    var showCreatePersonaDialog by remember { mutableStateOf(false) }
-    var editingPersona by remember { mutableStateOf<ReplyPersona?>(null) }
-    var deletingPersona by remember { mutableStateOf<ReplyPersona?>(null) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCreatePersonaDialog by rememberSaveable { mutableStateOf(false) }
+    var editingPersonaId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingPersonaId by rememberSaveable { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -136,8 +139,14 @@ internal fun ConfigureReplyScreen(
     val selectedPersona = remember(selectedId, personasById) {
         selectedId?.let { personasById[it] }
     }
+    val editingPersona = remember(editingPersonaId, personasById) {
+        editingPersonaId?.let { personasById[it] }
+    }
+    val deletingPersona = remember(deletingPersonaId, personasById) {
+        deletingPersonaId?.let { personasById[it] }
+    }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -145,8 +154,14 @@ internal fun ConfigureReplyScreen(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() }
             ) { selectedId = null }
-            .padding(horizontal = 20.dp)
             .testTag("config_reply_screen"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = AdaptiveContentMaxWidth)
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Top bar: Close (X) + Reply + Undo / Redo
@@ -219,8 +234,8 @@ internal fun ConfigureReplyScreen(
                         ReplyPersonaInspectorCard(
                             persona = selectedPersona,
                             onOpenHistory = { onOpenPersonaHistory(selectedPersona.id) },
-                            onEdit = { editingPersona = selectedPersona },
-                            onDelete = { deletingPersona = selectedPersona },
+                            onEdit = { editingPersonaId = selectedPersona.id },
+                            onDelete = { deletingPersonaId = selectedPersona.id },
                             onTogglePin = {
                                 ReplyPersonaRepository.setPersonaPinned(
                                     selectedPersona.id,
@@ -324,6 +339,7 @@ internal fun ConfigureReplyScreen(
             )
         }
     }
+    }
 
     if (showCreatePersonaDialog) {
         ReplyPersonaSetupDialog(
@@ -339,9 +355,9 @@ internal fun ConfigureReplyScreen(
     editingPersona?.let { target ->
         ReplyPersonaSetupDialog(
             existingPersona = target,
-            onDismiss = { editingPersona = null },
+            onDismiss = { editingPersonaId = null },
             onSaved = {
-                editingPersona = null
+                editingPersonaId = null
             }
         )
     }
@@ -350,11 +366,11 @@ internal fun ConfigureReplyScreen(
         ConfirmDeleteItemDialog(
             itemType = "reply persona",
             itemName = target.name,
-            onDismiss = { deletingPersona = null },
+            onDismiss = { deletingPersonaId = null },
             onConfirm = {
                 ReplyPersonaRepository.deletePersona(target.id)
                 if (selectedId == target.id) selectedId = null
-                deletingPersona = null
+                deletingPersonaId = null
             }
         )
     }

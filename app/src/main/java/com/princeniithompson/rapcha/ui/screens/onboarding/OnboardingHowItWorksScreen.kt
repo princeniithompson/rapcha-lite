@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -70,20 +71,28 @@ fun OnboardingHowItWorksScreen(
         )
     }
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(OnboardingCreamBackground)
             .padding(horizontal = 24.dp)
             .testTag("onboarding_how_it_works_screen")
     ) {
+        val isShortWindow = maxHeight < 500.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (isShortWindow) {
+                        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(if (isShortWindow) 14.dp else 28.dp))
 
             // Headline
             Text(
@@ -110,14 +119,20 @@ fun OnboardingHowItWorksScreen(
 
             // Center area with Lifesaver and Radiating Sprinkle Ray Animation
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                modifier = if (isShortWindow) {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp)
+                } else {
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                },
                 contentAlignment = Alignment.Center
             ) {
                 // Radiating Sprinkle Rays
-                Canvas(modifier = Modifier.size(240.dp)) {
-                    val radiusBase = 68.dp.toPx() * sprinkleScale.value
+                Canvas(modifier = Modifier.size(if (isShortWindow) 170.dp else 240.dp)) {
+                    val radiusBase = (if (isShortWindow) 52.dp else 68.dp).toPx() * sprinkleScale.value
                     val rayLength = 14.dp.toPx()
                     val rayColor = Color(0xFFF59E0B).copy(alpha = sprinkleAlpha.value)
 
@@ -142,7 +157,7 @@ fun OnboardingHowItWorksScreen(
                 Image(
                     painter = painterResource(id = R.drawable.ic_lifebuoy_ring),
                     contentDescription = "Rapcha Lifesaver Bubble",
-                    modifier = Modifier.size(92.dp)
+                    modifier = Modifier.size(if (isShortWindow) 76.dp else 92.dp)
                 )
             }
 

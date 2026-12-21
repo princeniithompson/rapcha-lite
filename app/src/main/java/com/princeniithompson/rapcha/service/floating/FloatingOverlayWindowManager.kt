@@ -178,6 +178,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
     private val attachRateLimiter = BubbleHealthRateLimiter(capPerWindow = 6, windowMs = 60_000L)
     private var attachRetryAttempt = 0
     private var pendingRetryRunnable: Runnable? = null
+    private var lastDisplaySizePx: Pair<Int, Int>? = null
 
     val overlayRecording = MutableStateFlow(false)
     val overlayElapsedSeconds = MutableStateFlow(0)
@@ -193,9 +194,22 @@ class FloatingOverlayWindowManager(private val context: Context) {
     val overlayAudioAmplitude = MutableStateFlow(0f)
     /** 20 ms speech-band (200 Hz - 4 kHz) dB level read directly at 60 fps without extra Compose recompositions. */
     val overlaySpeechBandDb = MutableStateFlow<Float?>(null)
+    /** True when landscape or tight vertical clearance above IME requires compact Original layout. */
+    val overlayCompactLandscape = MutableStateFlow(false)
     private var isDraggingExpandedOverlay: Boolean = false
+    private var userDraggedInCurrentSession: Boolean = false
 
     private val shrinkRunnable = Runnable { applyShrink() }
+    private val postRotationSettleRunnable = Runnable {
+        if (overlayExpanded.value && !isDraggingExpandedOverlay) {
+            repositionExpandedOverlay("post_rotation_settle")
+        }
+    }
+    private val postRotationSettleLateRunnable = Runnable {
+        if (overlayExpanded.value && !isDraggingExpandedOverlay) {
+            repositionExpandedOverlay("post_rotation_settle_late")
+        }
+    }
 
     val isSnappedToRight: Boolean
         get() = dragSnapHandler.isSnappedToRight
@@ -310,22 +324,21 @@ class FloatingOverlayWindowManager(private val context: Context) {
         dragSnapHandler.loadPreferences()
         dragSnapHandler.updateImeTopPx(FloatingBubbleManager.imeTopPx.value)
 
-        val displayMetrics = context.resources.displayMetrics
-        val density = displayMetrics.density
-        val screenWidth = displayMetrics.widthPixels
+        val density = context.resources.displayMetrics.density
+        val (screenWidth, screenHeight) = resolveScreenSizePx()
+        lastDisplaySizePx = screenWidth to screenHeight
         val windowSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
-        val windowPaddingPx = (BubbleChromeGeometry.WINDOW_PADDING_DP * density).toInt()
-        val edgeMarginPx = (BubbleChromeGeometry.EDGE_MARGIN_DP * density).toInt()
 
         val initialY = dragSnapHandler.resolveYForWindow(
             windowHeightPx = windowSize,
             isExpanded = false
         )
-        val initialX = if (dragSnapHandler.isSnappedToRight) {
-            (screenWidth - windowSize - edgeMarginPx + windowPaddingPx).coerceAtLeast(0)
-        } else {
-            (edgeMarginPx - windowPaddingPx).coerceAtLeast(0)
-        }
+        val initialX = CollapsedBubbleBoundsMath.restingX(
+            screenWidthPx = screenWidth,
+            windowSizePx = windowSize,
+            density = density,
+            snappedToRight = dragSnapHandler.isSnappedToRight
+        )
 
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -522,6 +535,26 @@ class FloatingOverlayWindowManager(private val context: Context) {
         scope.launch {
             FloatingBubbleManager.imeTopPx.collect { imeTop ->
                 dragSnapHandler.updateImeTopPx(imeTop)
+                if (overlayExpanded.value && !isDraggingExpandedOverlay) {
+                    repositionExpandedOverlay("ime_top_changed")
+                }
+            }
+        }
+        scope.launch {
+            FloatingBubbleManager.imeWindowState.collect {
+                if (overlayExpanded.value && !isDraggingExpandedOverlay) {
+                    repositionExpandedOverlay("ime_window_state_changed")
+                }
+            }
+        }
+        scope.launch {
+            FloatingBubbleManager.focusedFieldBounds.collect {
+                if (overlayExpanded.value &&
+                    !isDraggingExpandedOverlay &&
+                    FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.COMPACT
+                ) {
+                    repositionExpandedOverlay("focused_field_bounds_changed")
+                }
             }
         }
         scope.launch {
@@ -603,16 +636,16 @@ class FloatingOverlayWindowManager(private val context: Context) {
 
     private fun moveTelescopeMagnifierTo(rawX: Float, rawY: Float) {
         val lp = layoutParams ?: return
-        val displayMetrics = context.resources.displayMetrics
-        val density = displayMetrics.density
+        val density = context.resources.displayMetrics.density
+        val (screenWidth, screenHeight) = resolveScreenSizePx()
         val windowSize = if (lp.width > 0) lp.width else (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
         val placement = TelescopeMagnifierGeometry.computePlacement(
             rawFingerX = rawX,
             rawFingerY = rawY,
             windowSizePx = windowSize,
             density = density,
-            screenWidth = displayMetrics.widthPixels,
-            screenHeight = displayMetrics.heightPixels
+            screenWidth = screenWidth,
+            screenHeight = screenHeight
         )
         if (lp.x != placement.windowX || lp.y != placement.windowY) {
             lp.x = placement.windowX
@@ -960,16 +993,14 @@ class FloatingOverlayWindowManager(private val context: Context) {
     }
 
     private fun isRawDraggableExpandedChrome(): Boolean {
-        if (!overlayExpanded.value || overlayPendingFinalizing.value) return false
-        val chrome = FloatingBubbleManager.bubbleChrome.value
-        return chrome == BubbleChromeStyle.PIXEL_GLOW || chrome == BubbleChromeStyle.COMPACT
+        return overlayExpanded.value && !overlayPendingFinalizing.value
     }
 
     /**
-     * Handles 1:1 full-screen drags for expanded Pixel Glow and Compact (Mini) containers using
-     * screen-absolute `MotionEvent.rawX`/`rawY` (zero window-origin coordinate jitter), allowing
-     * them to glide smoothly anywhere on screen — including directly over the keyboard — and stay
-     * right where dropped while keeping taps on Cancel and Complete 100% crisp.
+     * Handles 1:1 full-screen drags for ALL expanded voice containers (Mini, Pixel Glow, and
+     * Original) using screen-absolute `MotionEvent.rawX`/`rawY` (zero window-origin coordinate
+     * jitter). Keeps taps on Cancel/Complete crisp, tracks raw flick velocity, and springs smoothly
+     * to the nearest horizontal edge (left or right) on release like Wispr Flow and Pixel Voice Bar.
      */
     private inner class ExpandedOverlayDragFrameLayout(ctx: Context) : FrameLayout(ctx) {
         private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
@@ -980,11 +1011,56 @@ class FloatingOverlayWindowManager(private val context: Context) {
         private var startLpY = 0
         private var activeBounds: PixelGlowPositionMath.FloatBounds? = null
 
+        private val velocityCapacity = 6
+        private val sampleRawX = FloatArray(velocityCapacity)
+        private val sampleRawY = FloatArray(velocityCapacity)
+        private val sampleTimeMs = LongArray(velocityCapacity)
+        private var sampleWriteIdx = 0
+        private var sampleCount = 0
+
+        private fun resetVelocitySamples() {
+            sampleWriteIdx = 0
+            sampleCount = 0
+        }
+
+        private fun recordVelocitySample(ev: MotionEvent) {
+            sampleRawX[sampleWriteIdx] = ev.rawX
+            sampleRawY[sampleWriteIdx] = ev.rawY
+            sampleTimeMs[sampleWriteIdx] = ev.eventTime
+            sampleWriteIdx = (sampleWriteIdx + 1) % velocityCapacity
+            if (sampleCount < velocityCapacity) sampleCount++
+        }
+
+        private fun computeReleaseVelocityPxPerSec(): Pair<Float, Float> {
+            if (sampleCount < 2) return 0f to 0f
+            val newestIdx = (sampleWriteIdx - 1 + velocityCapacity) % velocityCapacity
+            val newestX = sampleRawX[newestIdx]
+            val newestY = sampleRawY[newestIdx]
+            val newestT = sampleTimeMs[newestIdx]
+
+            var refIdx = -1
+            for (offset in 1 until sampleCount) {
+                val idx = (newestIdx - offset + velocityCapacity) % velocityCapacity
+                val dt = newestT - sampleTimeMs[idx]
+                if (dt in 10L..120L) {
+                    refIdx = idx
+                } else if (dt > 120L) {
+                    break
+                }
+            }
+            if (refIdx < 0) return 0f to 0f
+            val dtSec = (newestT - sampleTimeMs[refIdx]).toFloat() / 1000f
+            if (dtSec <= 0.005f) return 0f to 0f
+            val vx = ((newestX - sampleRawX[refIdx]) / dtSec).coerceIn(-4500f, 4500f)
+            val vy = ((newestY - sampleRawY[refIdx]) / dtSec).coerceIn(-4500f, 4500f)
+            return vx to vy
+        }
+
         private fun computeActiveDragBounds(lp: WindowManager.LayoutParams): PixelGlowPositionMath.FloatBounds {
             return when (FloatingBubbleManager.bubbleChrome.value) {
                 BubbleChromeStyle.PIXEL_GLOW -> computePixelGlowFloatBounds()
                 BubbleChromeStyle.COMPACT -> computeCompactDragBounds(lp)
-                BubbleChromeStyle.ORIGINAL -> computeCompactDragBounds(lp)
+                BubbleChromeStyle.ORIGINAL -> computeOriginalDragBounds(lp)
             }
         }
 
@@ -996,6 +1072,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
             startLpX = lp.x
             startLpY = lp.y
             activeBounds = computeActiveDragBounds(lp)
+            resetVelocitySamples()
+            recordVelocitySample(ev)
         }
 
         private fun startActiveDrag(ev: MotionEvent, lp: WindowManager.LayoutParams) {
@@ -1008,6 +1086,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 downRawY = ev.rawY
             }
             resetInactivityTimer(keepShrunk = true)
+            recordVelocitySample(ev)
             applyRawExpandedDrag(lp, ev.rawX - downRawX, ev.rawY - downRawY)
         }
 
@@ -1015,6 +1094,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
             if (!isRawDraggableExpandedChrome()) {
                 trackingTouch = false
                 isDraggingExpandedOverlay = false
+                resetVelocitySamples()
                 return super.onInterceptTouchEvent(ev)
             }
             val lp = this@FloatingOverlayWindowManager.layoutParams ?: return super.onInterceptTouchEvent(ev)
@@ -1026,6 +1106,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 MotionEvent.ACTION_MOVE -> {
                     if (!trackingTouch) {
                         beginTouchTracking(ev, lp)
+                    } else {
+                        recordVelocitySample(ev)
                     }
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
@@ -1037,6 +1119,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     trackingTouch = false
                     isDraggingExpandedOverlay = false
+                    resetVelocitySamples()
                 }
             }
             return super.onInterceptTouchEvent(ev)
@@ -1048,6 +1131,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
             if (lp == null || (!isRawDraggableExpandedChrome() && !isDraggingExpandedOverlay)) {
                 trackingTouch = false
                 isDraggingExpandedOverlay = false
+                resetVelocitySamples()
                 return super.onTouchEvent(event)
             }
             when (event.actionMasked) {
@@ -1062,12 +1146,14 @@ class FloatingOverlayWindowManager(private val context: Context) {
                         } else {
                             trackingTouch = false
                             activeBounds = null
+                            resetVelocitySamples()
                         }
                         return true
                     }
                     if (!trackingTouch) {
                         beginTouchTracking(event, lp)
                     }
+                    recordVelocitySample(event)
                     if (!isDraggingExpandedOverlay) {
                         val dx = event.rawX - downRawX
                         val dy = event.rawY - downRawY
@@ -1080,11 +1166,15 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        recordVelocitySample(event)
+                    }
                     if (isDraggingExpandedOverlay) {
                         finishExpandedDrag(lp)
                     } else {
                         trackingTouch = false
                         activeBounds = null
+                        resetVelocitySamples()
                     }
                     return true
                 }
@@ -1094,7 +1184,11 @@ class FloatingOverlayWindowManager(private val context: Context) {
 
         private fun applyRawExpandedDrag(lp: WindowManager.LayoutParams, dx: Float, dy: Float) {
             val bounds = activeBounds ?: computeActiveDragBounds(lp).also { activeBounds = it }
-            val nextX = (startLpX + dx.toInt()).coerceIn(bounds.minX, bounds.maxX)
+            val nextX = if (lp.width == WindowManager.LayoutParams.MATCH_PARENT) {
+                0
+            } else {
+                (startLpX + dx.toInt()).coerceIn(bounds.minX, bounds.maxX)
+            }
             val nextY = (startLpY + dy.toInt()).coerceIn(bounds.minY, bounds.maxY)
             if (lp.x == nextX && lp.y == nextY) return
             lp.x = nextX
@@ -1112,36 +1206,325 @@ class FloatingOverlayWindowManager(private val context: Context) {
         private fun finishExpandedDrag(lp: WindowManager.LayoutParams) {
             trackingTouch = false
             isDraggingExpandedOverlay = false
-            val bounds = activeBounds ?: computeActiveDragBounds(lp)
+            userDraggedInCurrentSession = true
+            val (vx, vy) = computeReleaseVelocityPxPerSec()
+            resetVelocitySamples()
             activeBounds = null
-            when (FloatingBubbleManager.bubbleChrome.value) {
-                BubbleChromeStyle.PIXEL_GLOW -> dragSnapHandler.savePixelGlowFloatPosition(lp.x, lp.y, bounds)
-                BubbleChromeStyle.COMPACT -> dragSnapHandler.saveCompactPosition(lp.x, lp.y, bounds)
-                BubbleChromeStyle.ORIGINAL -> dragSnapHandler.saveOriginalPositionY(lp.y, bounds.minY, bounds.maxY)
+
+            val density = context.resources.displayMetrics.density
+            val (screenW, screenH) = resolveScreenSizePx()
+            val (topInset, bottomInset) = resolveSafeVerticalInsetsPx()
+            val chrome = FloatingBubbleManager.bubbleChrome.value
+
+            val (winW, winH, hMargin) = when (chrome) {
+                BubbleChromeStyle.PIXEL_GLOW -> Triple(
+                    if (lp.width > 0) lp.width else computePixelGlowConstantWidthPx(screenW),
+                    if (lp.height > 0) lp.height else (BubbleChromeGeometry.PIXEL_GLOW_WINDOW_HEIGHT_DP * density).toInt(),
+                    (BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_H_DP * density).toInt()
+                )
+                BubbleChromeStyle.COMPACT -> Triple(
+                    if (lp.width > 0) lp.width else (BubbleChromeGeometry.RECORDING_WINDOW_WIDTH_DP * density).toInt(),
+                    if (lp.height > 0) lp.height else (BubbleChromeGeometry.RECORDING_WINDOW_HEIGHT_DP * density).toInt(),
+                    ((BubbleChromeGeometry.EDGE_MARGIN_DP - BubbleChromeGeometry.WINDOW_PADDING_DP).coerceAtLeast(0) * density).toInt()
+                )
+                BubbleChromeStyle.ORIGINAL -> {
+                    val estH = if (overlayCompactLandscape.value) {
+                        (BubbleChromeGeometry.ORIGINAL_COMPACT_HEIGHT_DP * density).toInt()
+                    } else {
+                        (BubbleChromeGeometry.ORIGINAL_EST_HEIGHT_DP * density).toInt()
+                    }
+                    val actualH = overlayView?.height?.takeIf { it > 0 } ?: estH
+                    val isMatchParent = lp.width == WindowManager.LayoutParams.MATCH_PARENT
+                    Triple(
+                        if (isMatchParent) screenW else lp.width.coerceAtLeast(1),
+                        actualH,
+                        if (isMatchParent) 0 else (BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_H_DP * density).toInt()
+                    )
+                }
             }
-            resetInactivityTimer(keepShrunk = true)
+
+            val snap = ExpandedOverlayLayoutMath.resolveReleaseSnapTarget(
+                currentX = lp.x,
+                currentY = lp.y,
+                windowWidthPx = winW,
+                windowHeightPx = winH,
+                screenWidthPx = screenW,
+                screenHeightPx = screenH,
+                horizontalMarginPx = hMargin,
+                topInsetPx = topInset,
+                bottomInsetPx = bottomInset,
+                velocityXPxPerSec = vx,
+                velocityYPxPerSec = vy
+            )
+            val snapBounds = PixelGlowPositionMath.computeFloatBounds(
+                screenWidthPx = screenW,
+                screenHeightPx = screenH,
+                floatWidthPx = winW,
+                windowHeightPx = winH,
+                horizontalMarginPx = hMargin,
+                topInsetPx = topInset,
+                bottomInsetPx = bottomInset
+            )
+            when (chrome) {
+                BubbleChromeStyle.PIXEL_GLOW -> dragSnapHandler.savePixelGlowFloatPosition(snap.x, snap.y, snapBounds)
+                BubbleChromeStyle.COMPACT -> dragSnapHandler.saveCompactPosition(snap.x, snap.y, snapBounds)
+                BubbleChromeStyle.ORIGINAL -> dragSnapHandler.saveOriginalPosition(snap.x, snap.y, snapBounds)
+            }
+
+            val targetX = if (lp.width == WindowManager.LayoutParams.MATCH_PARENT) 0 else snap.x
+            dragSnapHandler.animateExpandedSpringSnap(
+                lp = lp,
+                windowManager = windowManager,
+                overlayView = overlayView,
+                targetX = targetX,
+                targetY = snap.y,
+                onComplete = {
+                    resetInactivityTimer(keepShrunk = true)
+                }
+            )
         }
     }
 
     private fun resolveScreenSizePx(): Pair<Int, Int> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val bounds = windowManager?.currentWindowMetrics?.bounds
-                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
-                    return bounds.width() to bounds.height()
+        return OverlayDisplayMetrics.screenSizePx(context, windowManager)
+    }
+
+    /**
+     * Re-computes width, height, and position for the active expanded overlay style from live
+     * display metrics, IME bounds, and focused-field bounds without ever cancelling or resetting
+     * an active dictation session.
+     */
+    private fun applyExpandedLayoutParams(lp: WindowManager.LayoutParams, reason: String): Boolean {
+        val density = context.resources.displayMetrics.density
+        val (screenW, screenH) = resolveScreenSizePx()
+        if (screenW <= 0 || screenH <= 0) return false
+        val (topInset, bottomInset) = resolveSafeVerticalInsetsPx()
+
+        val imeState = FloatingBubbleManager.imeWindowState.value
+        val fullImeMinHeightPx = (BubbleChromeGeometry.PIXEL_GLOW_FULL_IME_MIN_HEIGHT_DP * density).toInt()
+        val validImeTop = ExpandedOverlayLayoutMath.resolveValidImeTopPx(
+            imeWindowState = imeState,
+            imeTopPx = FloatingBubbleManager.imeTopPx.value,
+            lastKnownKeyboardTopPx = FloatingBubbleManager.lastKnownKeyboardTopPx,
+            isKeyboardVisible = FloatingBubbleManager.isKeyboardVisible.value,
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            topInsetPx = topInset,
+            minFullImeHeightPx = fullImeMinHeightPx
+        )
+
+        val activeChrome = FloatingBubbleManager.bubbleChrome.value
+        val placement = when (activeChrome) {
+            BubbleChromeStyle.PIXEL_GLOW -> {
+                val horizontalMarginPx = (BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_H_DP * density).toInt()
+                val maxPillWidthPx = (BubbleChromeGeometry.PIXEL_GLOW_MAX_WIDTH_DP * density).toInt()
+                val windowHeightPx = (BubbleChromeGeometry.PIXEL_GLOW_WINDOW_HEIGHT_DP * density).toInt()
+                val gapAboveImePx = (BubbleChromeGeometry.PIXEL_GLOW_DOCK_GAP_ABOVE_IME_DP * density).toInt()
+                ExpandedOverlayLayoutMath.resolvePixelGlow(
+                    screenWidthPx = screenW,
+                    screenHeightPx = screenH,
+                    topInsetPx = topInset,
+                    bottomInsetPx = bottomInset,
+                    horizontalMarginPx = horizontalMarginPx,
+                    maxPillWidthPx = maxPillWidthPx,
+                    windowHeightPx = windowHeightPx,
+                    gapAboveImePx = gapAboveImePx,
+                    imeTopPx = validImeTop,
+                    startAboveKeyboard = FloatingBubbleManager.isPixelGlowStartAboveKeyboardSync(context),
+                    userDraggedInSession = userDraggedInCurrentSession,
+                    hasSavedCustomFloatPos = dragSnapHandler.hasPixelGlowCustomFloatPos,
+                    savedFloatXRatio = dragSnapHandler.pixelGlowFloatXRatio,
+                    savedFloatYRatio = dragSnapHandler.pixelGlowFloatYRatio
+                )
+            }
+            BubbleChromeStyle.COMPACT -> {
+                val defaultWidthPx = (BubbleChromeGeometry.RECORDING_WINDOW_WIDTH_DP * density).toInt()
+                val defaultHeightPx = (BubbleChromeGeometry.RECORDING_WINDOW_HEIGHT_DP * density).toInt()
+                val edgeMarginPx = (BubbleChromeGeometry.EDGE_MARGIN_DP * density).toInt()
+                val windowPaddingPx = (BubbleChromeGeometry.WINDOW_PADDING_DP * density).toInt()
+                val gapAboveImePx = (BubbleChromeGeometry.COMPACT_GAP_ABOVE_IME_DP * density).toInt()
+                val gapAroundActionPx = (BubbleChromeGeometry.COMPACT_GAP_AROUND_ACTION_DP * density).toInt()
+                val focusedRect = FloatingBubbleManager.focusedFieldBounds.value?.let {
+                    ScreenRectPx(it.left, it.top, it.right, it.bottom)
                 }
-            } catch (_: Throwable) {
+                ExpandedOverlayLayoutMath.resolveCompact(
+                    screenWidthPx = screenW,
+                    screenHeightPx = screenH,
+                    topInsetPx = topInset,
+                    bottomInsetPx = bottomInset,
+                    defaultWidthPx = defaultWidthPx,
+                    defaultHeightPx = defaultHeightPx,
+                    edgeMarginPx = edgeMarginPx,
+                    windowPaddingPx = windowPaddingPx,
+                    gapAboveImePx = gapAboveImePx,
+                    gapAroundActionPx = gapAroundActionPx,
+                    snappedToRight = dragSnapHandler.isSnappedToRight,
+                    imeTopPx = validImeTop,
+                    focusedFieldBounds = focusedRect,
+                    userDraggedInSession = userDraggedInCurrentSession,
+                    hasSavedCustomPos = dragSnapHandler.hasCompactCustomPos,
+                    savedXRatio = dragSnapHandler.compactXRatio,
+                    savedYRatio = dragSnapHandler.compactYRatio
+                )
+            }
+            BubbleChromeStyle.ORIGINAL -> {
+                val maxLandscapeWidthPx = (BubbleChromeGeometry.ORIGINAL_MAX_WIDTH_DP * density).toInt()
+                // Always use deterministic height estimates (never feed a prior squished view height back!)
+                val normalHeightPx = (BubbleChromeGeometry.ORIGINAL_EST_HEIGHT_DP * density).toInt()
+                val compactHeightPx = (BubbleChromeGeometry.ORIGINAL_COMPACT_HEIGHT_DP * density).toInt()
+                val gapAboveImePx = (BubbleChromeGeometry.ORIGINAL_GAP_ABOVE_IME_DP * density).toInt()
+                val horizontalEdgeMarginPx = (BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_H_DP * density).toInt()
+                ExpandedOverlayLayoutMath.resolveOriginal(
+                    screenWidthPx = screenW,
+                    screenHeightPx = screenH,
+                    topInsetPx = topInset,
+                    bottomInsetPx = bottomInset,
+                    maxLandscapeWidthPx = maxLandscapeWidthPx,
+                    normalHeightPx = normalHeightPx,
+                    compactHeightPx = compactHeightPx,
+                    gapAboveImePx = gapAboveImePx,
+                    imeTopPx = validImeTop,
+                    userDraggedInSession = userDraggedInCurrentSession,
+                    hasSavedCustomPos = dragSnapHandler.hasOriginalCustomPos,
+                    savedYRatio = dragSnapHandler.originalYRatio,
+                    savedXRatio = dragSnapHandler.originalXRatio,
+                    horizontalEdgeMarginPx = horizontalEdgeMarginPx
+                )
             }
         }
-        val dm = context.resources.displayMetrics
-        return dm.widthPixels to dm.heightPixels
+
+        if (overlayCompactLandscape.value != placement.compactLandscape) {
+            overlayCompactLandscape.value = placement.compactLandscape
+        }
+
+        val targetWidth = if (placement.useMatchParentWidth) {
+            WindowManager.LayoutParams.MATCH_PARENT
+        } else {
+            placement.width
+        }
+        val targetHeight = if (placement.useWrapContentHeight) {
+            WindowManager.LayoutParams.WRAP_CONTENT
+        } else {
+            placement.height
+        }
+        val targetGravity = Gravity.TOP or Gravity.START
+        val changed = lp.width != targetWidth ||
+            lp.height != targetHeight ||
+            lp.x != placement.x ||
+            lp.y != placement.y ||
+            lp.gravity != targetGravity
+
+        lp.gravity = targetGravity
+        lp.width = targetWidth
+        lp.height = targetHeight
+        lp.x = placement.x
+        lp.y = placement.y
+
+        if (changed) {
+            Log.d(
+                TAG,
+                "Expanded layout ($reason, chrome=$activeChrome, screen=${screenW}x${screenH}, imeTop=$validImeTop): " +
+                    "x=${lp.x} y=${lp.y} w=${lp.width} h=${lp.height} compact=${placement.compactLandscape}"
+            )
+        }
+        return changed
+    }
+
+    private fun repositionExpandedOverlay(reason: String) {
+        if (!overlayExpanded.value || isDraggingExpandedOverlay) return
+        val lp = layoutParams ?: return
+        val view = overlayView ?: return
+        val changed = applyExpandedLayoutParams(lp, reason)
+        if (view.visibility != View.VISIBLE) {
+            setViewVisibilityImmediate(view, true, null)
+        }
+        if (changed && view.isAttachedToWindow) {
+            dragSnapHandler.cancel()
+            try {
+                windowManager?.updateViewLayout(view, lp)
+            } catch (e: Exception) {
+                Log.w(TAG, "Error repositioning expanded overlay ($reason)", e)
+            }
+        }
+    }
+
+    /**
+     * Re-computes dimensions and position for the floating bubble, expanded Pixel Glow / Compact /
+     * Original pill, and Telescope workspace whenever display dimensions change (fold/unfold,
+     * rotation, or multi-window resize) so no overlay window ever ends up off-screen, stretched,
+     * or covering the keyboard. Never stops or resets an active dictation session.
+     */
+    fun onDisplayBoundsChanged(reason: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { onDisplayBoundsChanged(reason) }
+            return
+        }
+        val currentSize = resolveScreenSizePx()
+        val (screenW, screenH) = currentSize
+        if (screenW <= 0 || screenH <= 0) return
+        val previousSize = lastDisplaySizePx
+        lastDisplaySizePx = currentSize
+
+        val sizeChanged = previousSize != null && previousSize != currentSize
+        if (sizeChanged) {
+            FloatingBubbleManager.onDisplayBoundsChanged(screenW, screenH)
+            com.princeniithompson.rapcha.service.RapchaAccessibilityService.instance?.requestEvaluation()
+        }
+
+        dragSnapHandler.cancel()
+
+        val lp = layoutParams
+        val view = overlayView
+        if (lp != null && view != null && !isTelescopeDragging) {
+            val density = context.resources.displayMetrics.density
+            if (!overlayExpanded.value) {
+                val windowSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
+                val (nextX, nextY) = CollapsedBubbleBoundsMath.clampForDisplayChange(
+                    currentY = lp.y,
+                    windowSizePx = windowSize,
+                    screenWidthPx = screenW,
+                    screenHeightPx = screenH,
+                    density = density,
+                    snappedToRight = dragSnapHandler.isSnappedToRight,
+                    halfTucked = overlayHalfTucked
+                )
+                if (nextY != dragSnapHandler.savedY) {
+                    dragSnapHandler.savePreferences(dragSnapHandler.isSnappedToRight, nextY, null)
+                }
+                val changed = lp.width != windowSize || lp.height != windowSize || lp.x != nextX || lp.y != nextY
+                if (changed) {
+                    lp.width = windowSize
+                    lp.height = windowSize
+                    lp.x = nextX
+                    lp.y = nextY
+                    if (view.isAttachedToWindow) {
+                        try {
+                            windowManager?.updateViewLayout(view, lp)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Error re-clamping collapsed overlay after $reason ($previousSize -> $currentSize)", e)
+                        }
+                    }
+                }
+            } else {
+                repositionExpandedOverlay("display_bounds:$reason")
+                // Android 17 WindowMetrics & IME re-layout settle 1-3 frames after rotation.
+                mainHandler.removeCallbacks(postRotationSettleRunnable)
+                mainHandler.removeCallbacks(postRotationSettleLateRunnable)
+                mainHandler.postDelayed(postRotationSettleRunnable, 120L)
+                mainHandler.postDelayed(postRotationSettleLateRunnable, 350L)
+            }
+        }
+
+        telescopeActionOverlay?.reclampForDisplayChange()
     }
 
     private fun resolveSafeVerticalInsetsPx(): Pair<Int, Int> {
         val density = context.resources.displayMetrics.density
-        val minTopPx = (36 * density).toInt()
+        val (screenW, screenH) = resolveScreenSizePx()
+        val isLandscape = screenW > screenH
+        val minTopPx = if (isLandscape) (8 * density).toInt() else (36 * density).toInt()
         val minBottomPx = (16 * density).toInt()
-        val extraPadPx = (8 * density).toInt()
+        val extraPadPx = if (isLandscape) (4 * density).toInt() else (8 * density).toInt()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 val insets = windowManager?.currentWindowMetrics?.windowInsets
@@ -1159,7 +1542,11 @@ class FloatingOverlayWindowManager(private val context: Context) {
             }
         }
         val statusResId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-        val statusPx = if (statusResId > 0) context.resources.getDimensionPixelSize(statusResId) else minTopPx
+        val statusPx = if (!isLandscape && statusResId > 0) {
+            context.resources.getDimensionPixelSize(statusResId)
+        } else {
+            minTopPx
+        }
         val navResId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
         val navPx = if (navResId > 0) context.resources.getDimensionPixelSize(navResId) else minBottomPx
         return (maxOf(statusPx, minTopPx) + extraPadPx) to (maxOf(navPx, minBottomPx) + extraPadPx)
@@ -1211,49 +1598,28 @@ class FloatingOverlayWindowManager(private val context: Context) {
         )
     }
 
-    private fun applyPixelGlowInitialLayout(lp: WindowManager.LayoutParams) {
+    private fun computeOriginalDragBounds(lp: WindowManager.LayoutParams): PixelGlowPositionMath.FloatBounds {
         val density = context.resources.displayMetrics.density
         val (screenW, screenH) = resolveScreenSizePx()
-        val constantWidth = computePixelGlowConstantWidthPx(screenW)
-        val windowHeight = (BubbleChromeGeometry.PIXEL_GLOW_WINDOW_HEIGHT_DP * density).toInt()
-        val bounds = computePixelGlowFloatBounds()
-        val startAboveKeyboard = FloatingBubbleManager.isPixelGlowStartAboveKeyboardSync(context)
-
-        val (targetX, targetY) = if (!startAboveKeyboard && dragSnapHandler.hasPixelGlowCustomFloatPos) {
-            dragSnapHandler.resolveSavedPositionInBounds(
-                bounds = bounds,
-                xRatio = dragSnapHandler.pixelGlowFloatXRatio,
-                yRatio = dragSnapHandler.pixelGlowFloatYRatio
-            )
+        val (topInset, bottomInset) = resolveSafeVerticalInsetsPx()
+        val isMatchParent = lp.width == WindowManager.LayoutParams.MATCH_PARENT
+        val windowWidth = if (isMatchParent) screenW else lp.width.coerceAtLeast(1)
+        val estHeight = if (overlayCompactLandscape.value) {
+            (BubbleChromeGeometry.ORIGINAL_COMPACT_HEIGHT_DP * density).toInt()
         } else {
-            val centerX = ((screenW - constantWidth) / 2).coerceIn(bounds.minX, bounds.maxX)
-            val imeState = FloatingBubbleManager.imeWindowState.value
-            val fullKeyboardMinHeightPx = (BubbleChromeGeometry.PIXEL_GLOW_FULL_IME_MIN_HEIGHT_DP * density).toInt()
-            val liveImeTop = when {
-                imeState.isVisible && imeState.topPx > 0 && imeState.heightPx >= fullKeyboardMinHeightPx -> imeState.topPx
-                !imeState.isVisible && FloatingBubbleManager.imeTopPx.value > 0 -> FloatingBubbleManager.imeTopPx.value
-                else -> 0
-            }
-            val effectiveImeTop = when {
-                liveImeTop > 0 -> liveImeTop
-                FloatingBubbleManager.lastKnownKeyboardTopPx > 0 -> FloatingBubbleManager.lastKnownKeyboardTopPx
-                imeState.isVisible && imeState.topPx > 0 -> imeState.topPx
-                else -> 0
-            }
-            val gapAboveImePx = (BubbleChromeGeometry.PIXEL_GLOW_DOCK_GAP_ABOVE_IME_DP * density).toInt()
-            val defaultY = if (effectiveImeTop > 0) {
-                (effectiveImeTop - windowHeight - gapAboveImePx).coerceIn(bounds.minY, bounds.maxY)
-            } else {
-                (screenH * 0.56f).toInt().coerceIn(bounds.minY, bounds.maxY)
-            }
-            centerX to defaultY
+            (BubbleChromeGeometry.ORIGINAL_EST_HEIGHT_DP * density).toInt()
         }
-
-        lp.gravity = Gravity.TOP or Gravity.START
-        lp.width = constantWidth
-        lp.height = windowHeight
-        lp.x = targetX
-        lp.y = targetY
+        val windowHeight = overlayView?.height?.takeIf { it > 0 } ?: estHeight
+        val hMargin = if (isMatchParent) 0 else (BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_H_DP * density).toInt()
+        return PixelGlowPositionMath.computeFloatBounds(
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            floatWidthPx = windowWidth,
+            windowHeightPx = windowHeight,
+            horizontalMarginPx = hMargin,
+            topInsetPx = topInset,
+            bottomInsetPx = bottomInset
+        )
     }
 
     private fun ensureExpandedComposeViewAttached() {
@@ -1283,6 +1649,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 val transcript by overlayTranscript.collectAsState()
                 val audioAmplitude by overlayAudioAmplitude.collectAsState()
                 val bubbleVisible by overlayBubbleVisible.collectAsState()
+                val compactLandscape by overlayCompactLandscape.collectAsState()
 
                 FloatingOverlayContent(
                     recording = recording,
@@ -1300,6 +1667,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     bubbleVisible = bubbleVisible,
                     lowPower = useLowPower,
                     isDockedAboveKeyboard = false,
+                    compactLandscape = compactLandscape,
                     repairKind = repairKind,
                     onRepairClick = onRepairClickCallback,
                     onRingClick = onRingClickCallback,
@@ -1311,34 +1679,35 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     },
                     onDrag = { dx, dy ->
                         val lp = this@FloatingOverlayWindowManager.layoutParams ?: return@FloatingOverlayContent
-                        val activeChrome = FloatingBubbleManager.bubbleChrome.value
-                        // Pixel Glow and Compact (Mini) dragging are handled natively in
-                        // ExpandedOverlayDragFrameLayout via screen-absolute rawX/rawY.
-                        if (activeChrome == BubbleChromeStyle.PIXEL_GLOW || activeChrome == BubbleChromeStyle.COMPACT) {
+                        // All expanded voice containers (Mini, Pixel Glow, Original) are dragged
+                        // natively in ExpandedOverlayDragFrameLayout with raw screen coordinates
+                        // and spring edge-snap physics on release.
+                        if (overlayExpanded.value) {
                             return@FloatingOverlayContent
                         }
                         dragSnapHandler.handleOverlayDrag(
                             dx = dx,
                             dy = dy,
-                            isExpanded = overlayExpanded.value,
+                            isExpanded = false,
                             lp = lp,
                             windowManager = windowManager,
                             overlayView = overlayView,
-                            freeVerticalDrag = true
+                            freeVerticalDrag = true,
+                            activeChrome = FloatingBubbleManager.bubbleChrome.value
                         )
                     },
                     onDragEnd = {
                         val lp = this@FloatingOverlayWindowManager.layoutParams ?: return@FloatingOverlayContent
-                        val activeChrome = FloatingBubbleManager.bubbleChrome.value
-                        if (activeChrome == BubbleChromeStyle.PIXEL_GLOW || activeChrome == BubbleChromeStyle.COMPACT) {
+                        if (overlayExpanded.value) {
                             resetInactivityTimer(keepShrunk = true)
                             return@FloatingOverlayContent
                         }
                         dragSnapHandler.handleOverlayDragEnd(
-                            isExpanded = overlayExpanded.value,
+                            isExpanded = false,
                             lp = lp,
                             windowManager = windowManager,
                             overlayView = overlayView,
+                            activeChrome = FloatingBubbleManager.bubbleChrome.value,
                             onComplete = {
                                 resetInactivityTimer(keepShrunk = true)
                             }
@@ -1546,67 +1915,12 @@ class FloatingOverlayWindowManager(private val context: Context) {
         setOverlayRendering(true)
 
         val lp = layoutParams ?: return
-        val displayMetrics = context.resources.displayMetrics
-        val density = displayMetrics.density
-
-        val activeChrome = FloatingBubbleManager.bubbleChrome.value
-        val edgeMarginPx = (BubbleChromeGeometry.EDGE_MARGIN_DP * density).toInt()
-        val windowPaddingPx = (BubbleChromeGeometry.WINDOW_PADDING_DP * density).toInt()
         isDraggingExpandedOverlay = false
-        when (activeChrome) {
-            BubbleChromeStyle.PIXEL_GLOW -> {
-                applyPixelGlowInitialLayout(lp)
-            }
-            BubbleChromeStyle.COMPACT -> {
-                val windowWidth = (BubbleChromeGeometry.RECORDING_WINDOW_WIDTH_DP * density).toInt()
-                val windowHeight = (BubbleChromeGeometry.RECORDING_WINDOW_HEIGHT_DP * density).toInt()
-                lp.width = windowWidth
-                lp.height = windowHeight
-                lp.gravity = Gravity.TOP or Gravity.START
-                val bounds = computeCompactDragBounds(lp)
-                if (dragSnapHandler.hasCompactCustomPos) {
-                    val (savedX, savedY) = dragSnapHandler.resolveSavedPositionInBounds(
-                        bounds = bounds,
-                        xRatio = dragSnapHandler.compactXRatio,
-                        yRatio = dragSnapHandler.compactYRatio
-                    )
-                    lp.x = savedX
-                    lp.y = savedY
-                } else {
-                    val defaultX = if (dragSnapHandler.isSnappedToRight) {
-                        (displayMetrics.widthPixels - windowWidth - edgeMarginPx + windowPaddingPx).coerceIn(bounds.minX, bounds.maxX)
-                    } else {
-                        (edgeMarginPx - windowPaddingPx).coerceIn(bounds.minX, bounds.maxX)
-                    }
-                    val defaultY = dragSnapHandler.resolveYForWindow(
-                        windowHeightPx = windowHeight,
-                        isExpanded = true
-                    ).coerceIn(bounds.minY, bounds.maxY)
-                    lp.x = defaultX
-                    lp.y = defaultY
-                }
-            }
-            BubbleChromeStyle.ORIGINAL -> {
-                val estHeightPx = (190 * density).toInt()
-                val (_, screenH) = resolveScreenSizePx()
-                val (topInset, bottomInset) = resolveSafeVerticalInsetsPx()
-                val maxY = (screenH - estHeightPx - bottomInset).coerceAtLeast(topInset)
-                lp.width = WindowManager.LayoutParams.MATCH_PARENT
-                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
-                lp.x = 0
-                lp.gravity = Gravity.TOP or Gravity.START
-                lp.y = if (dragSnapHandler.hasOriginalCustomPos) {
-                    val spanY = (maxY - topInset).coerceAtLeast(0)
-                    (topInset + (dragSnapHandler.originalYRatio.coerceIn(0f, 1f) * spanY + 0.5f).toInt())
-                        .coerceIn(topInset, maxY)
-                } else {
-                    dragSnapHandler.resolveYForWindow(
-                        windowHeightPx = estHeightPx,
-                        isExpanded = true
-                    ).coerceIn(topInset, maxY)
-                }
-            }
-        }
+        userDraggedInCurrentSession = false
+        mainHandler.removeCallbacks(postRotationSettleRunnable)
+        mainHandler.removeCallbacks(postRotationSettleLateRunnable)
+
+        applyExpandedLayoutParams(lp, "expand")
         lp.alpha = 1f
         lp.flags = resolveOverlayFlags(keepScreenOn = true)
 
@@ -1625,11 +1939,15 @@ class FloatingOverlayWindowManager(private val context: Context) {
     fun collapsePanel() {
         val wasExpanded = overlayExpanded.value
         overlayExpanded.value = false
+        overlayCompactLandscape.value = false
         overlayFinishSignal.value = PixelGlowFinishSignal()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             overlayView?.resetPivot()
         }
         isDraggingExpandedOverlay = false
+        userDraggedInCurrentSession = false
+        mainHandler.removeCallbacks(postRotationSettleRunnable)
+        mainHandler.removeCallbacks(postRotationSettleLateRunnable)
         overlayHalfTucked = false
         wasHalfTuckedAtTouchDown = false
         overlayShrunk.value = false
@@ -1726,10 +2044,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     attachWithRetry("keyboard_show")
                 }
                 if (overlayExpanded.value) {
-                    // Expanded containers stay exactly where placed when the keyboard appears.
-                    if (root.visibility != View.VISIBLE) {
-                        setViewVisibilityImmediate(root, true, null)
-                    }
+                    // Re-anchor expanded overlays cleanly above the new keyboard height.
+                    repositionExpandedOverlay("keyboard_visible")
                 } else if (!overlayRecording.value) {
                     if (root.visibility != View.VISIBLE || isConcealing) {
                         // Pop cleanly into view at the awake non-bezel resting spot (zero Y jump)
@@ -1753,6 +2069,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 if (isSessionActive || overlayRecording.value || overlayExpanded.value) {
                     if (root.visibility != View.VISIBLE) {
                         setViewVisibilityImmediate(root, true, null)
+                    }
+                    if (overlayExpanded.value && !isDraggingExpandedOverlay) {
+                        repositionExpandedOverlay("keyboard_hidden")
                     }
                 } else if (isTelescopeOverlayActive()) {
                     // Keep bubble visible while Telescope drag or action bar is open.
@@ -1795,8 +2114,13 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     collapsePanel()
                 }
                 concealBubble(root, BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE)
-            } else if (root.visibility != View.VISIBLE) {
-                setViewVisibilityImmediate(root, true, null)
+            } else {
+                if (root.visibility != View.VISIBLE) {
+                    setViewVisibilityImmediate(root, true, null)
+                }
+                if (overlayExpanded.value && !isDraggingExpandedOverlay) {
+                    repositionExpandedOverlay("keyboard_hidden")
+                }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -2116,6 +2440,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
         overlayScope?.cancel()
         overlayScope = null
         mainHandler.removeCallbacks(shrinkRunnable)
+        mainHandler.removeCallbacks(postRotationSettleRunnable)
+        mainHandler.removeCallbacks(postRotationSettleLateRunnable)
         dragSnapHandler.cancel()
 
         disposeExpandedComposeView()

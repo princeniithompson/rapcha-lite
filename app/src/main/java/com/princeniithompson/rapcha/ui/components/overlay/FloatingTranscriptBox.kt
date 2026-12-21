@@ -42,12 +42,13 @@ fun FloatingTranscriptBox(
     palette: AuroraColorPalette,
     scrollState: ScrollState,
     staticPreview: Boolean = false,
+    compactSingleLine: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(38.dp) // Exactly 2 crisp lines at 19.sp lineHeight
+            .height(if (compactSingleLine) 22.dp else 38.dp) // 1 compact line in landscape+IME, 2 crisp lines otherwise
             .padding(end = 42.dp) // Clears the docked top-right lifebuoy notch cleanly
             .verticalScroll(scrollState, enabled = !staticPreview),
         contentAlignment = Alignment.TopStart
