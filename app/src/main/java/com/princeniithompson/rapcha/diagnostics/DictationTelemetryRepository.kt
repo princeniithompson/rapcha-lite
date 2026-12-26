@@ -129,7 +129,8 @@ data class DictationTelemetryEvent(
     val deliveryTarget: String = DeviceDiagnosticsCollector.UNKNOWN,
     val socketTimedOut: Boolean = false,
     val lastSpeechMs: Long = -1L,
-    val lastWordMs: Long = -1L
+    val lastWordMs: Long = -1L,
+    val languageHint: String = "auto"
 )
 
 data class CombinedExportPackage(
@@ -905,7 +906,7 @@ object DictationTelemetryRepository {
         }
         sb.appendLine(
             "[Talk #$talkNumber] ${tsFormat.format(Date(e.timestampMs))}$audioAtSegment | v=$versionLabel | ${e.outcome.name} | ${e.reason.name} | " +
-                "audio=${e.audioSec}s mode=$mode src=$srcLabel sock=${e.socketState} reconn=$reconnTotal preview=${if (e.hadPreview) 1 else 0} | " +
+                "audio=${e.audioSec}s mode=$mode lang=${e.languageHint.ifBlank { "auto" }} src=$srcLabel sock=${e.socketState} reconn=$reconnTotal preview=${if (e.hadPreview) 1 else 0} | " +
                 "$accuracyBlock | $netBlock | $netTalkBlock | $queueBackupBlock | $recheckBlock$netEventsSegment | " +
                 "tail=${e.tailMs}ms live=${e.liveMs}ms(budget=${e.liveTimeoutBudgetMs}ms) enc=${e.encodeMs}ms batch=${e.batchMs}ms total=${e.totalMs}ms | " +
                 "rms=${e.rmsMean}/${e.rmsMax} boost_rms=${e.boostedRmsMean}/${e.boostedRmsMax} | ws_q=${e.wsQueueAtEndBytes}->${e.wsQueueAtDoneBytes}B interim_age=${e.lastInterimAgeMs}ms post_end=${e.postEndFrames} | " +
@@ -1082,6 +1083,7 @@ object DictationTelemetryRepository {
                             reason = reason,
                             audioSec = o.optInt("audioSec", 0),
                             smartMode = o.optBoolean("smart", true),
+                            languageHint = o.optString("lang", "auto").ifBlank { "auto" },
                             tailMs = o.optLong("tailMs", 0L),
                             liveMs = o.optLong("liveMs", 0L),
                             liveTimeoutBudgetMs = o.optLong("budgetMs", 0L),
@@ -1366,6 +1368,7 @@ object DictationTelemetryRepository {
                     put("reason", e.reason.name)
                     put("audioSec", e.audioSec)
                     put("smart", e.smartMode)
+                    put("lang", e.languageHint.ifBlank { "auto" })
                     put("tailMs", e.tailMs)
                     put("liveMs", e.liveMs)
                     put("budgetMs", e.liveTimeoutBudgetMs)

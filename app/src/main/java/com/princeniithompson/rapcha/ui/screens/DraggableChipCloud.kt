@@ -12,23 +12,13 @@ import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.drag
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,28 +31,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.MeasurePolicy
-import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.princeniithompson.rapcha.ui.expressive.ModuleTile
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -78,10 +68,7 @@ data class CloudChipItem(
 
 /**
  * Pure helper for live drag-to-reorder indexing:
- * - [swapPairFromStartOrder]: Direct 2-item slot swap relative to the drag-start order!
- *   When the user holds item A and settles it over item B, B moves directly into A's original
- *   starting slot and A takes B's slot. If the user keeps holding A and then settles over item C,
- *   B glides back to its original slot and C moves into A's original starting slot.
+ * - [swapPairFromStartOrder]: Direct 2-item slot swap relative to the drag-start order.
  * - [moveItem]: Sequential insertion helper preserved for compatibility.
  */
 internal object ChipCloudReorderHelper {
@@ -119,10 +106,6 @@ internal object ChipCloudReorderHelper {
 
 /**
  * Page-scoped in-memory Undo / Redo history stack for chip reorder sessions.
- *
- * - Backed by Compose [mutableStateListOf] so Undo/Redo header buttons update reactively.
- * - Lives only while the user is on the current page: leaving the page saves the final
- *   arrangement and clears/disposes the history so old undo steps never leak across visits.
  */
 internal class ReorderHistoryStack(private val maxDepth: Int = 30) {
     private val undoStack = mutableStateListOf<List<String>>()
@@ -171,60 +154,38 @@ internal class ReorderHistoryStack(private val maxDepth: Int = 30) {
 }
 
 /**
- * Centered wrapped flow layout whose [MeasurePolicy] is explicitly keyed on [orderSignature]
- * so that reordering `key(item.id)` children always triggers a fresh measure and placement pass.
+ * Left-aligned 4-per-row tile grid whose [MeasurePolicy] is explicitly keyed on [orderSignature]
+ * so reordering `key(item.id)` children always triggers a fresh measure and placement pass.
  */
 @Composable
-private fun CenteredFlowLayout(
+private fun ModuleGridLayout(
     orderSignature: List<String>,
     modifier: Modifier = Modifier,
-    horizontalSpacing: Dp = 10.dp,
-    verticalSpacing: Dp = 10.dp,
+    columns: Int = 4,
+    verticalSpacing: Dp = 14.dp,
     content: @Composable () -> Unit
 ) {
-    val measurePolicy = remember(orderSignature, horizontalSpacing, verticalSpacing) {
+    val density = LocalDensity.current
+    val minColPx = with(density) { 74.dp.roundToPx() }
+    val measurePolicy = remember(orderSignature, columns, verticalSpacing, minColPx) {
         MeasurePolicy { measurables, constraints ->
-            val hSpacePx = horizontalSpacing.roundToPx()
             val vSpacePx = verticalSpacing.roundToPx()
-            val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
-            val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-            val placeables = measurables.map { it.measure(childConstraints) }
-
-            val rows = mutableListOf<MutableList<Placeable>>()
-            val rowWidths = mutableListOf<Int>()
-            val rowHeights = mutableListOf<Int>()
-
-            var currentRow = mutableListOf<Placeable>()
-            var currentRowWidth = 0
-            var currentRowHeight = 0
-
-            for (placeable in placeables) {
-                val addedWidth = if (currentRow.isEmpty()) placeable.width else hSpacePx + placeable.width
-                if (currentRow.isNotEmpty() && currentRowWidth + addedWidth > maxWidth) {
-                    rows.add(currentRow)
-                    rowWidths.add(currentRowWidth)
-                    rowHeights.add(currentRowHeight)
-                    currentRow = mutableListOf(placeable)
-                    currentRowWidth = placeable.width
-                    currentRowHeight = placeable.height
-                } else {
-                    currentRow.add(placeable)
-                    currentRowWidth += addedWidth
-                    currentRowHeight = maxOf(currentRowHeight, placeable.height)
-                }
-            }
-            if (currentRow.isNotEmpty()) {
-                rows.add(currentRow)
-                rowWidths.add(currentRowWidth)
-                rowHeights.add(currentRowHeight)
-            }
-
-            val maxRowWidth = rowWidths.maxOrNull() ?: 0
             val layoutWidth = if (constraints.hasBoundedWidth) {
                 constraints.maxWidth
             } else {
-                maxRowWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+                with(density) { 340.dp.roundToPx() }
             }
+            val effectiveColumns = if (columns >= 4 && layoutWidth / 4 < minColPx) 3 else columns
+            val colWidth = (layoutWidth / effectiveColumns).coerceAtLeast(1)
+            val childConstraints = constraints.copy(
+                minWidth = colWidth,
+                maxWidth = colWidth,
+                minHeight = 0
+            )
+            val placeables = measurables.map { it.measure(childConstraints) }
+
+            val rows = placeables.chunked(effectiveColumns)
+            val rowHeights = rows.map { row -> row.maxOfOrNull { it.height } ?: 0 }
             val totalHeight = if (rows.isEmpty()) {
                 0
             } else {
@@ -234,15 +195,11 @@ private fun CenteredFlowLayout(
 
             layout(layoutWidth, layoutHeight) {
                 var y = 0
-                for (rowIndex in rows.indices) {
-                    val row = rows[rowIndex]
-                    val rowW = rowWidths[rowIndex]
+                rows.forEachIndexed { rowIndex, row ->
                     val rowH = rowHeights[rowIndex]
-                    var x = ((layoutWidth - rowW) / 2).coerceAtLeast(0)
-                    for (placeable in row) {
-                        val itemY = y + (rowH - placeable.height) / 2
-                        placeable.placeRelative(x, itemY)
-                        x += placeable.width + hSpacePx
+                    row.forEachIndexed { colIndex, placeable ->
+                        val x = colIndex * colWidth + (colWidth - placeable.width) / 2
+                        placeable.placeRelative(x, y)
                     }
                     y += rowH + vSpacePx
                 }
@@ -265,7 +222,8 @@ fun DraggableChipCloud(
     onDragFinished: (List<String>) -> Unit = onReorder,
     onDragStarted: (List<String>) -> Unit = {},
     modifier: Modifier = Modifier,
-    testTagPrefix: String = "chip"
+    testTagPrefix: String = "chip",
+    customGlyph: (@Composable (item: CloudChipItem, ink: Color) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -291,9 +249,8 @@ fun DraggableChipCloud(
     var hoveredSlotIndex by remember { mutableIntStateOf(-1) }
     var activeSwappedSlotIndex by remember { mutableIntStateOf(-1) }
 
-    // Dwell timer: when the dragged chip rests over a target slot for ~160ms while finger is still down,
-    // immediately animate the target chip into the dragged chip's starting slot (and return any previous
-    // target chip smoothly back to its own slot) WITHOUT mutating layout mid-drag!
+    // Dwell timer: when the dragged tile rests over a target slot for ~160ms while finger is still down,
+    // animate the target tile into the dragged tile's starting slot without mutating layout mid-drag.
     LaunchedEffect(draggingId, hoveredSlotIndex) {
         val activeId = draggingId ?: return@LaunchedEffect
         val startSlot = dragStartSlotIndex
@@ -310,7 +267,6 @@ fun DraggableChipCloud(
                 activeSwappedSlotIndex = targetSlot
                 HapticFeedbackHelper.triggerSwapTick(context, view)
 
-                // 1. If an earlier chip was displaced to startSlot, smoothly glide it back home (Offset.Zero)
                 if (previousSwappedSlot in baseOrder.indices && previousSwappedSlot != startSlot && previousSwappedSlot != targetSlot) {
                     val prevChipId = baseOrder[previousSwappedSlot]
                     pendingSnapOffset.remove(prevChipId)
@@ -327,7 +283,6 @@ fun DraggableChipCloud(
                     }
                 }
 
-                // 2. If targetSlot is a different chip, smoothly glide it into startSlot's position!
                 if (targetSlot != startSlot) {
                     val targetChipId = baseOrder[targetSlot]
                     val targetRect = slotBoundsAtDragStart[targetSlot]
@@ -353,11 +308,11 @@ fun DraggableChipCloud(
         }
     }
 
-    CenteredFlowLayout(
+    ModuleGridLayout(
         orderSignature = items.map { it.id },
         modifier = modifier.fillMaxWidth(),
-        horizontalSpacing = 12.dp,
-        verticalSpacing = 12.dp
+        columns = 4,
+        verticalSpacing = 14.dp
     ) {
         items.forEach { item ->
             key(item.id) {
@@ -369,26 +324,7 @@ fun DraggableChipCloud(
                     }
                 }
 
-                val containerColor = MaterialTheme.colorScheme.primary
-                val contentColor = MaterialTheme.colorScheme.onPrimary
-                val borderColor = when {
-                    isDragging -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
-                    isSelected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f)
-                    else -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f)
-                }
-                val borderWidth = when {
-                    isDragging -> 1.75.dp
-                    isSelected -> 2.dp
-                    else -> 1.dp
-                }
-                val chipShadowElevation = when {
-                    isDragging -> 12.dp
-                    isSelected -> 8.dp
-                    !item.enabled -> 1.dp
-                    else -> 5.dp
-                }
-
-                // Outer Box = pure layout slot inside CenteredFlowLayout (NEVER has graphicsLayer!)
+                // Outer Box = pure layout slot inside ModuleGridLayout (never has graphicsLayer!)
                 Box(
                     modifier = Modifier
                         .zIndex(if (isDragging) 10f else 0f)
@@ -397,7 +333,6 @@ fun DraggableChipCloud(
                             chipBounds[item.id] = rect
                             val prev = previousTopLeft[item.id]
                             if (prev != null && (prev - rect.topLeft).getDistanceSquared() > 0.5f && draggingId == null) {
-                                // Smoothly animate Undo / Redo or post-drop slot layout transitions
                                 val currentVisualOffset = pendingSnapOffset[item.id] ?: placementAnim.value
                                 val prevVisualTopLeft = prev + currentVisualOffset
                                 val startOffset = prevVisualTopLeft - rect.topLeft
@@ -434,11 +369,9 @@ fun DraggableChipCloud(
                                     return@awaitEachGesture
                                 }
 
-                                // Consume long-press event so parent background clickable never triggers
                                 longPress.consume()
                                 currentEvent.changes.forEach { it.consume() }
 
-                                // Long-press confirmed: fire immediate pickup haptic & snapshot starting slots
                                 HapticFeedbackHelper.triggerPickup(context, view)
                                 val startList = currentItems.map { it.id }
                                 dragStartOrder = startList
@@ -508,7 +441,6 @@ fun DraggableChipCloud(
                                             )
                                             pendingSnapOffset[droppedId] = fingerOffsetFromOldSlot
                                             if (finalOrder == baseOrder) {
-                                                // No swap occurred: glide dragged chip back into its starting slot
                                                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                                     anim.snapTo(fingerOffsetFromOldSlot)
                                                     pendingSnapOffset.remove(droppedId)
@@ -557,13 +489,13 @@ fun DraggableChipCloud(
                             }
                         }
                 ) {
-                    // Inner Surface = visual chip with GPU graphicsLayer (never affects outer Box slot bounds!)
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = containerColor,
-                        border = BorderStroke(borderWidth, borderColor),
-                        shadowElevation = chipShadowElevation,
+                    ModuleTile(
+                        name = item.label,
+                        on = item.enabled,
+                        pressed = isSelected,
+                        lifted = isDragging,
                         modifier = Modifier
+                            .fillMaxWidth()
                             .graphicsLayer {
                                 if (isDragging) {
                                     val currentRect = chipBounds[item.id]
@@ -571,47 +503,27 @@ fun DraggableChipCloud(
                                         translationX = (dragFingerInParent.x - grabOffsetFromChipCenter.x) - currentRect.center.x
                                         translationY = (dragFingerInParent.y - grabOffsetFromChipCenter.y) - currentRect.center.y
                                     }
-                                    scaleX = 1.07f
-                                    scaleY = 1.07f
                                 } else {
                                     val offset = pendingSnapOffset[item.id] ?: placementAnim.value
                                     translationX = offset.x
                                     translationY = offset.y
-                                    if (isSelected) {
-                                        scaleX = 1.03f
-                                        scaleY = 1.03f
-                                    }
                                 }
                             }
-                            .alpha(if (item.enabled || isDragging) 1f else 0.42f)
-                            .heightIn(min = 48.dp)
-                            .testTag("${testTagPrefix}_${item.id}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            val hasBadge = item.iconEmoji.isNotBlank() || item.iconKey.isNotBlank()
-                            if (hasBadge) {
-                                ItemBadgeGlyph(
-                                    iconEmoji = item.iconEmoji,
-                                    iconKey = item.iconKey,
-                                    iconColorKey = "",
-                                    defaultTint = contentColor,
-                                    iconSize = 17.dp,
-                                    emojiSize = 15.sp
-                                )
-                                Spacer(modifier = Modifier.width(7.dp))
+                            .semantics {
+                                contentDescription = if (item.enabled) item.label else "${item.label}, off"
                             }
-                            Text(
-                                text = item.label,
-                                color = contentColor,
-                                fontSize = 14.sp,
-                                fontWeight = if (isSelected || isDragging) FontWeight.Bold else FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                            .testTag("${testTagPrefix}_${item.id}")
+                    ) { ink ->
+                        if (customGlyph != null) {
+                            customGlyph(item, ink)
+                        } else if (item.iconEmoji.isNotBlank() || item.iconKey.isNotBlank()) {
+                            ItemBadgeGlyph(
+                                iconEmoji = item.iconEmoji,
+                                iconKey = item.iconKey,
+                                iconColorKey = item.iconColorKey,
+                                defaultTint = ink,
+                                iconSize = 28.dp,
+                                emojiSize = 30.sp
                             )
                         }
                     }
@@ -623,8 +535,7 @@ fun DraggableChipCloud(
 
 /**
  * Dual-path haptic helper (View haptics with FLAG_IGNORE_GLOBAL_SETTING + direct hardware Vibrator)
- * so long-press pickup and slot swaps always produce crisp physical feedback even on Transsion /
- * Infinix / low-end devices where touch haptics are disabled in system settings.
+ * so long-press pickup and slot swaps always produce crisp physical feedback.
  */
 internal object HapticFeedbackHelper {
     fun triggerPickup(context: Context, view: View?) {

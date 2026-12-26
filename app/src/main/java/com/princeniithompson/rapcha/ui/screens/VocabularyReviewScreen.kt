@@ -3,13 +3,13 @@ package com.princeniithompson.rapcha.ui.screens
 import android.app.Activity
 import android.content.Intent
 import android.speech.RecognizerIntent
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,26 +22,21 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,27 +49,41 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.LearningCandidate
 import com.princeniithompson.rapcha.service.VocabularySpeechHelper
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
+import com.princeniithompson.rapcha.ui.expressive.BarIcon
+import com.princeniithompson.rapcha.ui.expressive.Cookie12Soft
+import com.princeniithompson.rapcha.ui.expressive.Cookie9
+import com.princeniithompson.rapcha.ui.expressive.CookieIcon
+import com.princeniithompson.rapcha.ui.expressive.FitButtons
+import com.princeniithompson.rapcha.ui.expressive.LocalRapchaSnack
+import com.princeniithompson.rapcha.ui.expressive.LongCookie
+import com.princeniithompson.rapcha.ui.expressive.LongPhase
+import com.princeniithompson.rapcha.ui.expressive.PillStyle
+import com.princeniithompson.rapcha.ui.expressive.RapchaPill
+import com.princeniithompson.rapcha.ui.expressive.RapchaType
+import com.princeniithompson.rapcha.ui.expressive.SnackKind
+import com.princeniithompson.rapcha.ui.expressive.rememberLongAction
+import com.princeniithompson.rapcha.ui.expressive.rememberShortTap
+import com.princeniithompson.rapcha.ui.expressive.shortTap
 import java.util.Locale
 
 /**
- * Voice-first review screen opened when the user taps a vocabulary/shortcut notification or its
- * "Edit" button.
- *
- * - Automatically reads the prompt out loud using Android's built-in Text-to-Speech.
- * - Provides oversized, high-contrast Yes, No, and Edit buttons for users who cannot read or write.
- * - Supports both voice re-speaking/spelling and text editing, and shuts down TTS cleanly on exit.
+ * Voice-first New word review page redesigned in Material 3 Expressive look (picture D11).
+ * Auto-speaks prompt on open, supports voice spelling and direct typing, preserves all testTags.
  */
 @Composable
 fun VocabularyReviewScreen(
@@ -83,16 +92,21 @@ fun VocabularyReviewScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val snack = LocalRapchaSnack.current
     val pendingList by CustomVocabularyRepository.pendingCandidates.collectAsState()
 
     val activeCandidate: LearningCandidate? = remember(pendingList, initialCandidateId) {
         CustomVocabularyRepository.getCandidateById(initialCandidateId)
     }
 
-    var isEditing by rememberSaveable(activeCandidate?.id) { mutableStateOf(false) }
     var editedText by rememberSaveable(activeCandidate?.id) {
         mutableStateOf(activeCandidate?.editableText.orEmpty())
     }
+    var fieldFocused by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val bookAction = rememberLongAction()
+    val micTap = rememberShortTap()
 
     BackHandler {
         VocabularySpeechHelper.stop()
@@ -124,7 +138,6 @@ fun VocabularyReviewScreen(
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val spoken = matches?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotEmpty()) {
-                // If user spelled letters with spaces (e.g. "3 0 F R S T"), compact single-char tokens
                 val tokens = spoken.split(Regex("""\s+"""))
                 val normalized = if (tokens.size >= 3 && tokens.all { it.length == 1 }) {
                     tokens.joinToString("").uppercase(Locale.ROOT)
@@ -132,7 +145,6 @@ fun VocabularyReviewScreen(
                     spoken
                 }
                 editedText = normalized
-                isEditing = true
                 VocabularySpeechHelper.speak(
                     context = context,
                     text = "Updated to $normalized. Tap Yes to save.",
@@ -147,291 +159,247 @@ fun VocabularyReviewScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(scheme.background)
             .safeDrawingPadding()
             .testTag("vocabulary_review_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
-    Column(
-        modifier = Modifier
-            .widthIn(max = AdaptiveContentMaxWidth)
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
+            modifier = Modifier
+                .widthIn(max = AdaptiveContentMaxWidth)
+                .fillMaxSize()
         ) {
-            Text(
-                text = "Smart Vocabulary",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Big "Hear It Out Loud" button for non-readers
-            FilledTonalButton(
-                onClick = {
-                    val promptToRead = if (isEditing && editedText.isNotBlank()) {
-                        "Current value is $editedText. Tap Yes to save, or No to ignore."
-                    } else {
-                        candidate.spokenPrompt
-                    }
-                    VocabularySpeechHelper.speak(context, promptToRead, force = true)
-                },
-                shape = RoundedCornerShape(18.dp),
+            // Top Bar (Back + "New word")
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 58.dp)
-                    .testTag("vocab_review_speak_button")
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = "Hear prompt out loud",
-                    modifier = Modifier.size(26.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Hear It Out Loud",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                )
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = candidate.spokenPrompt,
-                        fontSize = 22.sp,
-                        lineHeight = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.testTag("vocab_review_prompt_text")
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Text(
-                        text = candidate.displaySubtitle,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ),
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-                    ) {
-                        Text(
-                            text = editedText.ifBlank { candidate.editableText },
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .padding(horizontal = 24.dp, vertical = 14.dp)
-                                .testTag("vocab_review_current_value")
-                        )
-                    }
-
-                    AnimatedVisibility(visible = isEditing) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Button(
-                                onClick = {
-                                    VocabularySpeechHelper.stop()
-                                    try {
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(
-                                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                                            )
-                                            putExtra(
-                                                RecognizerIntent.EXTRA_PROMPT,
-                                                "Say or spell the word or number"
-                                            )
-                                        }
-                                        voiceEditLauncher.launch(intent)
-                                    } catch (_: Throwable) {
-                                        Toast.makeText(
-                                            context,
-                                            "Voice input is not available on this device",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .testTag("vocab_review_voice_edit_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Mic,
-                                    contentDescription = "Speak or spell by voice",
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Speak or Spell by Voice",
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            OutlinedTextField(
-                                value = editedText,
-                                onValueChange = { editedText = it },
-                                label = { Text("Or edit by typing") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("vocab_review_text_field")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Big, simple Yes / No / Edit buttons
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Button(
-                onClick = {
-                    val valueToSave = editedText.trim().ifBlank { candidate.editableText }
-                    CustomVocabularyRepository.approveCandidate(candidate.id, valueToSave)
-                    FloatingNotificationManager.cancelVocabularyNotification(context)
-                    Toast.makeText(context, "Saved \"$valueToSave\"", Toast.LENGTH_SHORT).show()
-                    if (CustomVocabularyRepository.pendingCandidates.value.isEmpty()) {
+                BarIcon(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = {
                         VocabularySpeechHelper.stop()
                         onClose()
                     }
-                },
-                shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF16A34A),
-                    contentColor = Color.White
-                ),
+                )
+                Text(
+                    text = "New word",
+                    style = RapchaType.BarTitle,
+                    color = scheme.onBackground
+                )
+            }
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 62.dp)
-                    .testTag("vocab_review_yes_button")
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Check,
-                    contentDescription = "Yes, save it",
-                    modifier = Modifier.size(26.dp)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LongCookie(
+                    action = bookAction,
+                    icon = Icons.Rounded.MenuBook,
+                    size = 88.dp,
+                    iconSize = 38.dp,
+                    shape = Cookie12Soft,
+                    container = scheme.surfaceContainerHigh,
+                    content = scheme.primary
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+
+                Spacer(modifier = Modifier.height(22.dp))
+
                 Text(
-                    text = "Yes, Save It",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
+                    text = candidate.spokenPrompt,
+                    style = RapchaType.SheetTitle,
+                    color = scheme.onBackground,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("vocab_review_prompt_text")
                 )
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedButton(
+                if (candidate.displaySubtitle.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = candidate.displaySubtitle,
+                        style = RapchaType.Soft,
+                        color = scheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                RapchaPill(
+                    text = "Hear it",
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    style = PillStyle.Soft,
                     onClick = {
-                        CustomVocabularyRepository.rejectCandidate(candidate.id)
-                        FloatingNotificationManager.cancelVocabularyNotification(context)
-                        if (CustomVocabularyRepository.pendingCandidates.value.isEmpty()) {
-                            VocabularySpeechHelper.stop()
-                            onClose()
+                        val current = editedText.trim().ifBlank { candidate.editableText }
+                        val promptToRead = if (current != candidate.editableText && current.isNotBlank()) {
+                            "Current value is $current. Tap Yes to save, or No to ignore."
+                        } else {
+                            candidate.spokenPrompt
                         }
+                        VocabularySpeechHelper.speak(context, promptToRead, force = true)
                     },
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.5.dp, Color(0xFFDC2626)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = Color(0xFFDC2626)
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 60.dp)
-                        .testTag("vocab_review_no_button")
+                    modifier = Modifier.testTag("vocab_review_speak_button")
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
+
+                // Editable word field + Cookie9 voice mic beside it (D11)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "No, ignore",
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 56.dp)
+                            .background(scheme.surface, RoundedCornerShape(20.dp))
+                            .border(
+                                width = if (fieldFocused) 2.dp else 0.dp,
+                                color = if (fieldFocused) scheme.primary else scheme.surface,
+                                shape = RoundedCornerShape(20.dp)
+                            )
+                            .padding(start = 4.dp, end = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    focusRequester.requestFocus()
+                                    VocabularySpeechHelper.speak(
+                                        context = context,
+                                        text = "Tap the microphone button to speak or spell it, then tap Yes to save.",
+                                        force = true
+                                    )
+                                }
+                                .semantics { contentDescription = "Edit word" }
+                                .testTag("vocab_review_edit_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        BasicTextField(
+                            value = editedText,
+                            onValueChange = { editedText = it },
+                            singleLine = true,
+                            textStyle = RapchaType.Body.copy(color = scheme.onSurface),
+                            cursorBrush = SolidColor(scheme.primary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { fieldFocused = it.isFocused }
+                                .testTag("vocab_review_text_field")
+                                .semantics {
+                                    contentDescription = editedText.ifBlank { candidate.editableText }
+                                }
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .shortTap(micTap, after = 120L, label = "Speak or spell by voice") {
+                                VocabularySpeechHelper.stop()
+                                try {
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(
+                                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                                        )
+                                        putExtra(
+                                            RecognizerIntent.EXTRA_PROMPT,
+                                            "Say or spell the word or number"
+                                        )
+                                    }
+                                    voiceEditLauncher.launch(intent)
+                                } catch (_: Throwable) {
+                                    snack.show("Voice input unavailable", Icons.Rounded.Mic, SnackKind.Removed)
+                                }
+                            }
+                            .semantics { contentDescription = "Speak or spell by voice" }
+                            .testTag("vocab_review_voice_edit_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CookieIcon(
+                            icon = Icons.Rounded.Mic,
+                            size = 56.dp,
+                            iconSize = 24.dp,
+                            shape = Cookie9,
+                            container = scheme.primaryContainer,
+                            content = scheme.onPrimaryContainer,
+                            tilt = micTap.down
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                // No / Yes pills (D11)
+                val locked = bookAction.phase != LongPhase.Rest
+                FitButtons(gap = 12.dp) {
+                    RapchaPill(
                         text = "No",
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
+                        icon = Icons.Rounded.Close,
+                        style = PillStyle.SoftDanger,
+                        enabled = !locked,
+                        onClick = {
+                            CustomVocabularyRepository.rejectCandidate(candidate.id)
+                            FloatingNotificationManager.cancelVocabularyNotification(context)
+                            if (CustomVocabularyRepository.pendingCandidates.value.isEmpty()) {
+                                VocabularySpeechHelper.stop()
+                                onClose()
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 56.dp)
+                            .testTag("vocab_review_no_button")
+                    )
+                    RapchaPill(
+                        text = "Yes",
+                        icon = Icons.Rounded.Check,
+                        style = PillStyle.Main,
+                        after = 0L,
+                        enabled = !locked,
+                        onClick = {
+                            val valueToSave = editedText.trim().ifBlank { candidate.editableText }
+                            bookAction.play(success = true) {
+                                CustomVocabularyRepository.approveCandidate(candidate.id, valueToSave)
+                                FloatingNotificationManager.cancelVocabularyNotification(context)
+                                snack.show("Added")
+                                bookAction.reset()
+                                if (CustomVocabularyRepository.pendingCandidates.value.isEmpty()) {
+                                    VocabularySpeechHelper.stop()
+                                    onClose()
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 56.dp)
+                            .testTag("vocab_review_yes_button")
                     )
                 }
 
-                FilledTonalButton(
-                    onClick = {
-                        isEditing = true
-                        VocabularySpeechHelper.speak(
-                            context = context,
-                            text = "Tap the microphone button to speak or spell it, then tap Yes to save.",
-                            force = true
-                        )
-                    },
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 60.dp)
-                        .testTag("vocab_review_edit_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = "Edit",
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Edit",
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Spacer(modifier = Modifier.height(64.dp))
             }
         }
-    }
     }
 }

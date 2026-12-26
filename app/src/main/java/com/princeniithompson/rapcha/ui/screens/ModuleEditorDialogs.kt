@@ -1,9 +1,9 @@
 package com.princeniithompson.rapcha.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,49 +15,58 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AddReaction
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.AddReaction
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.princeniithompson.rapcha.data.ToneRepository
-import com.princeniithompson.rapcha.ui.components.AdaptiveDialogMaxWidth
+import com.princeniithompson.rapcha.ui.expressive.AskFirstDialog
+import com.princeniithompson.rapcha.ui.expressive.LongCookie
+import com.princeniithompson.rapcha.ui.expressive.LongPhase
+import com.princeniithompson.rapcha.ui.expressive.PillStyle
+import com.princeniithompson.rapcha.ui.expressive.RapchaPill
+import com.princeniithompson.rapcha.ui.expressive.RapchaSheet
+import com.princeniithompson.rapcha.ui.expressive.RapchaType
+import com.princeniithompson.rapcha.ui.expressive.SquareCookie
+import com.princeniithompson.rapcha.ui.expressive.Tick
+import com.princeniithompson.rapcha.ui.expressive.rapchaTones
+import com.princeniithompson.rapcha.ui.expressive.rememberLongAction
+import com.princeniithompson.rapcha.ui.expressive.shakeOn
+import com.princeniithompson.rapcha.ui.expressive.tick
 
-internal const val DUPLICATE_NAME_ERROR = "Already exists, please try another one"
+internal const val DUPLICATE_NAME_ERROR = "Already here. Try another name"
 
 /**
- * Reusable Dynamic-Color editor modal for Modules, Tones, and Target Languages.
+ * Expressive bottom-sheet form for Modules, Tones, and Target Languages.
  * Enforces live 19-char Name counter, 500-char Query/Instruction counter,
- * case-insensitive duplicate Name validation, and an optional tappable Icon/Emoji badge.
+ * inline shake validation, and plays the long green check on the icon cookie when saved.
  */
 @Composable
 internal fun ItemEditorModalDialog(
@@ -82,7 +91,12 @@ internal fun ItemEditorModalDialog(
         iconEmoji: String,
         iconKey: String,
         iconColorKey: String
-    ) -> Unit
+    ) -> Unit,
+    pickerShowFlagsTab: Boolean = false,
+    pickerShowIconsTab: Boolean = true,
+    defaultPickerIcon: ImageVector = Icons.Rounded.AddReaction,
+    emptyNameError: String = "Type a name first",
+    emptyBodyError: String = "Tell it what to do"
 ) {
     var name by rememberSaveable { mutableStateOf(initialName.take(ToneRepository.MAX_NAME_LENGTH)) }
     var body by rememberSaveable { mutableStateOf(initialBody.take(ToneRepository.MAX_QUERY_LENGTH)) }
@@ -91,277 +105,287 @@ internal fun ItemEditorModalDialog(
     var iconColorKey by rememberSaveable { mutableStateOf(initialColorKey) }
     var showPicker by rememberSaveable { mutableStateOf(false) }
 
+    var nameFocused by remember { mutableStateOf(false) }
+    var bodyFocused by remember { mutableStateOf(false) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var badField by rememberSaveable { mutableStateOf("") } // "name" or "body"
+    var nameShake by remember { mutableIntStateOf(0) }
+    var bodyShake by remember { mutableIntStateOf(0) }
+
+    val c = MaterialTheme.colorScheme
+    val tones = rapchaTones()
+    val view = LocalView.current
+    val done = rememberLongAction()
+
     val trimmedName = ToneRepository.sanitizeName(name)
     val trimmedBody = ToneRepository.sanitizeQuery(body)
-    val duplicateError = trimmedName.isNotEmpty() && isDuplicateName(trimmedName)
-    val canSave = trimmedName.isNotEmpty() &&
-        (!bodyRequired || trimmedBody.isNotEmpty()) &&
-        !duplicateError
+    val liveDuplicate = trimmedName.isNotEmpty() && isDuplicateName(trimmedName)
+    val showDuplicate = liveDuplicate
+    val activeError = if (showDuplicate) DUPLICATE_NAME_ERROR else errorMessage
+    val nameHasError = showDuplicate || badField == "name"
+    val bodyHasError = badField == "body"
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-            modifier = Modifier
-                .widthIn(max = AdaptiveDialogMaxWidth)
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .testTag("item_editor_dialog")
+    RapchaSheet(
+        onDismiss = { if (done.phase == LongPhase.Rest) onDismiss() },
+        locked = done.phase != LongPhase.Rest,
+        modifier = Modifier.testTag("item_editor_dialog"),
+        actions = { close ->
+            RapchaPill(
+                text = "Cancel",
+                style = PillStyle.Soft,
+                enabled = done.phase == LongPhase.Rest,
+                onClick = { close {} },
+                after = 80L,
+                modifier = Modifier.testTag("editor_cancel_button")
+            )
+            RapchaPill(
+                text = confirmLabel,
+                icon = Icons.Rounded.Check,
+                style = PillStyle.Main,
+                enabled = done.phase == LongPhase.Rest,
+                after = 0L,
+                onClick = {
+                    when {
+                        trimmedName.isEmpty() -> {
+                            badField = "name"
+                            errorMessage = emptyNameError
+                            nameShake++
+                            view.tick(Tick.Stop)
+                        }
+                        liveDuplicate -> {
+                            badField = "name"
+                            errorMessage = DUPLICATE_NAME_ERROR
+                            nameShake++
+                            view.tick(Tick.Stop)
+                        }
+                        bodyRequired && trimmedBody.isEmpty() -> {
+                            badField = "body"
+                            errorMessage = emptyBodyError
+                            bodyShake++
+                            view.tick(Tick.Stop)
+                        }
+                        else -> {
+                            badField = ""
+                            errorMessage = null
+                            done.play(success = true) {
+                                close {
+                                    onConfirm(trimmedName, trimmedBody, iconEmoji, iconKey, iconColorKey)
+                                }
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("editor_save_button")
+            )
+        }
+    ) { _ ->
+        Text(
+            text = title,
+            style = RapchaType.PageTitle,
+            fontSize = 24.sp,
+            color = c.onSurface
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 20.dp)
-            ) {
-                Text(
-                    text = title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Name field + optional tappable Icon / Emoji badge beside Name input
-                Text(
-                    text = nameLabel,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (showIconPicker) {
-                        val hasCustomBadge = iconEmoji.isNotBlank() || iconKey.isNotBlank()
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (hasCustomBadge) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    }
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (hasCustomBadge) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                                    },
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .clickable { showPicker = true }
-                                .testTag("editor_icon_badge_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (hasCustomBadge) {
-                                ItemBadgeGlyph(
-                                    iconEmoji = iconEmoji,
-                                    iconKey = iconKey,
-                                    iconColorKey = iconColorKey,
-                                    defaultTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    iconSize = 22.dp,
-                                    emojiSize = 22.sp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Outlined.AddReaction,
-                                    contentDescription = "Choose emoji or icon",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (name.isEmpty()) {
-                                Text(
-                                    text = namePlaceholder,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    fontSize = 15.sp
-                                )
-                            }
-                            BasicTextField(
-                                value = name,
-                                onValueChange = { raw ->
-                                    name = raw.replace("\n", " ").replace("\r", " ")
-                                        .take(ToneRepository.MAX_NAME_LENGTH)
-                                },
-                                singleLine = true,
-                                textStyle = TextStyle(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("editor_name_input")
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "${name.length}/${ToneRepository.MAX_NAME_LENGTH}",
-                            color = if (duplicateError) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            fontSize = 13.sp,
-                            modifier = Modifier.testTag("editor_name_counter")
-                        )
-                    }
-                }
-
-                if (duplicateError) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.testTag("editor_duplicate_error")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ErrorOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = DUPLICATE_NAME_ERROR,
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Query / Instruction field with bottom-right counter (X/500)
-                Text(
-                    text = bodyLabel,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Column(
+            if (showIconPicker) {
+                val hasCustomBadge = iconEmoji.isNotBlank() || iconKey.isNotBlank()
+                LongCookie(
+                    action = done,
+                    icon = if (hasCustomBadge) null else defaultPickerIcon,
+                    size = 56.dp,
+                    iconSize = 26.dp,
+                    shape = SquareCookie,
+                    container = c.surfaceContainerHigh,
+                    content = if (hasCustomBadge) c.primary else c.onSurfaceVariant,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 128.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(14.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = done.phase == LongPhase.Rest,
+                            role = Role.Button
+                        ) {
+                            view.tick()
+                            showPicker = true
+                        }
+                        .semantics { contentDescription = "Pick an icon" }
+                        .testTag("editor_icon_badge_button"),
+                    glyph = if (hasCustomBadge) {
+                        {
+                            ItemBadgeGlyph(
+                                iconEmoji = iconEmoji,
+                                iconKey = iconKey,
+                                iconColorKey = iconColorKey,
+                                defaultTint = c.primary,
+                                iconSize = 26.dp,
+                                emojiSize = 28.sp
+                            )
+                        }
+                    } else null
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .shakeOn(nameShake)
+                    .heightIn(min = 56.dp)
+                    .background(tones.field, RoundedCornerShape(18.dp))
+                    .then(
+                        when {
+                            nameHasError -> Modifier.border(2.dp, c.error, RoundedCornerShape(18.dp))
+                            nameFocused -> Modifier.border(2.dp, c.primary, RoundedCornerShape(18.dp))
+                            else -> Modifier
+                        }
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (name.isEmpty()) {
+                        Text(
+                            text = namePlaceholder,
+                            style = RapchaType.Body,
+                            color = c.onSurfaceVariant.copy(alpha = 0.7f)
                         )
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Box(
+                    }
+                    BasicTextField(
+                        value = name,
+                        onValueChange = { raw ->
+                            name = raw.replace("\n", " ").replace("\r", " ")
+                                .take(ToneRepository.MAX_NAME_LENGTH)
+                            if (badField == "name") badField = ""
+                            errorMessage = null
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = c.onSurface,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = RapchaType.Body.fontFamily
+                        ),
+                        cursorBrush = SolidColor(c.primary),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 84.dp)
-                    ) {
-                        if (body.isEmpty()) {
-                            Text(
-                                text = bodyPlaceholder,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
-                            )
-                        }
-                        BasicTextField(
-                            value = body,
-                            onValueChange = { raw ->
-                                body = raw.take(ToneRepository.MAX_QUERY_LENGTH)
-                            },
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 84.dp)
-                                .testTag("editor_body_input")
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "${body.length}/${ToneRepository.MAX_QUERY_LENGTH}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .testTag("editor_body_counter")
+                            .onFocusChanged { nameFocused = it.isFocused }
+                            .semantics { contentDescription = nameLabel }
+                            .testTag("editor_name_input")
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "${name.length}/${ToneRepository.MAX_NAME_LENGTH}",
+                    style = RapchaType.Small,
+                    color = if (nameHasError) c.error else c.onSurfaceVariant,
+                    modifier = Modifier.testTag("editor_name_counter")
+                )
+            }
+        }
 
-                Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
-                // Pill action buttons: Cancel (outlined) | Save / Update (primary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = bodyLabel,
+                style = RapchaType.Section,
+                color = c.onSurfaceVariant
+            )
+            if (!bodyRequired) {
+                Text(
+                    text = " (optional)",
+                    style = RapchaType.Small,
+                    color = c.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shakeOn(bodyShake)
+                .heightIn(min = 122.dp)
+                .background(tones.field, RoundedCornerShape(18.dp))
+                .then(
+                    when {
+                        bodyHasError -> Modifier.border(2.dp, c.error, RoundedCornerShape(18.dp))
+                        bodyFocused -> Modifier.border(2.dp, c.primary, RoundedCornerShape(18.dp))
+                        else -> Modifier
+                    }
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 76.dp)
+            ) {
+                if (body.isEmpty()) {
+                    Text(
+                        text = bodyPlaceholder,
+                        style = RapchaType.Soft,
+                        color = c.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
+                BasicTextField(
+                    value = body,
+                    onValueChange = { raw ->
+                        body = raw.take(ToneRepository.MAX_QUERY_LENGTH)
+                        if (badField == "body") badField = ""
+                        errorMessage = null
+                    },
+                    textStyle = TextStyle(
+                        color = c.onSurface,
+                        fontSize = 16.sp,
+                        lineHeight = 23.sp,
+                        fontFamily = RapchaType.Body.fontFamily
+                    ),
+                    cursorBrush = SolidColor(c.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 76.dp)
+                        .onFocusChanged { bodyFocused = it.isFocused }
+                        .semantics { contentDescription = bodyLabel }
+                        .testTag("editor_body_input")
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "${body.length}/${ToneRepository.MAX_QUERY_LENGTH}",
+                style = RapchaType.Small,
+                color = c.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .testTag("editor_body_counter")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Box(modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp)) {
+            if (activeError != null) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = if (showDuplicate) Modifier.testTag("editor_duplicate_error") else Modifier
                 ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(24.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("editor_cancel_button")
-                    ) {
-                        Text(
-                            text = "Cancel",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp
-                        )
-                    }
-                    Button(
-                        onClick = { onConfirm(trimmedName, trimmedBody, iconEmoji, iconKey, iconColorKey) },
-                        enabled = canSave,
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("editor_save_button")
-                    ) {
-                        Text(
-                            text = confirmLabel,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = c.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = activeError,
+                        style = RapchaType.Small,
+                        fontSize = 14.sp,
+                        color = c.error
+                    )
                 }
             }
         }
@@ -372,6 +396,8 @@ internal fun ItemEditorModalDialog(
             initialEmoji = iconEmoji,
             initialIconKey = iconKey,
             initialColorKey = iconColorKey,
+            showFlagsTab = pickerShowFlagsTab,
+            showIconsTab = pickerShowIconsTab,
             onDismiss = { showPicker = false },
             onClear = {
                 iconEmoji = ""
@@ -402,29 +428,14 @@ internal fun ConfirmDeleteItemDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        title = { Text("Delete $itemType?", fontWeight = FontWeight.Bold) },
-        text = { Text("Remove \"$itemName\" from your Rapcha floating bar?") },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                modifier = Modifier.testTag("confirm_delete_button")
-            ) {
-                Text(
-                    text = "Delete",
-                    color = MaterialTheme.colorScheme.error,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
+    AskFirstDialog(
+        title = "Delete $itemName?",
+        line = "It leaves your floating bar.",
+        yes = "Delete",
+        no = "Cancel",
+        icon = Icons.Rounded.DeleteOutline,
+        onYes = onConfirm,
+        onNo = onDismiss,
+        yesModifier = Modifier.testTag("confirm_delete_button")
     )
 }

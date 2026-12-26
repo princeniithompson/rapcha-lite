@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.rounded.Close
 import com.princeniithompson.rapcha.ui.components.RapchaIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -904,15 +905,26 @@ fun OnboardingTelescopePracticeScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    TextButton(
-                        onClick = onComplete,
+                    var showSkipDialog by rememberSaveable { mutableStateOf(false) }
+                    com.princeniithompson.rapcha.ui.expressive.RapchaPill(
+                        text = "Skip",
+                        icon = androidx.compose.material.icons.Icons.Rounded.Close,
+                        style = com.princeniithompson.rapcha.ui.expressive.PillStyle.Skip,
+                        onClick = { showSkipDialog = true },
                         modifier = Modifier.testTag("btn_telescope_skip")
-                    ) {
-                        Text(
-                            text = "Skip",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = OnboardingMutedText
+                    )
+                    if (showSkipDialog) {
+                        com.princeniithompson.rapcha.ui.expressive.AskFirstDialog(
+                            title = "Skip practice?",
+                            line = "You can practice again from Settings.",
+                            yes = "Skip",
+                            no = "Keep going",
+                            icon = androidx.compose.material.icons.Icons.Rounded.Close,
+                            onNo = { showSkipDialog = false },
+                            onYes = {
+                                showSkipDialog = false
+                                onComplete()
+                            }
                         )
                     }
                 }

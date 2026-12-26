@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -127,7 +128,8 @@ class FontScaleScreenshotTest {
         settings(fontScale)
         rule.onRoot().captureRoboImage("$shots/settings_font_$scale.png")
         rule.onNodeWithTag("smart_mode_row").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithTag("smart_mode_switch").assertIsDisplayed().assertIsOn()
+        rule.onNodeWithTag("smart_mode_switch").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Smart mode, On").assertIsDisplayed()
         rule.onRoot().captureRoboImage("$shots/settings_smart_toggle_font_$scale.png")
     }
 
@@ -139,11 +141,17 @@ class FontScaleScreenshotTest {
     fun smart_switch_defaults_on_and_turns_off() {
         var last: Boolean? = null
         settings(1.0f, smart = true) { last = it }
-        rule.onNodeWithTag("smart_mode_switch").performScrollTo().assertIsOn().performClick()
-        rule.onNodeWithTag("smart_mode_switch").assertIsOff()
+        rule.onNodeWithTag("smart_mode_switch").performScrollTo().performClick()
+        rule.mainClock.advanceTimeBy(200L)
+        rule.waitForIdle()
+        // Tap opens the pop-up without switching directly.
+        assertNull(last)
+        rule.onNodeWithTag("control_explain_sheet_smartmode").assertIsDisplayed()
+        rule.onNodeWithTag("control_explain_switch").assertIsOn().performClick()
+        rule.waitForIdle()
         assertEquals(false, last)
-        rule.onNodeWithTag("smart_mode_row").performClick()
-        rule.onNodeWithTag("smart_mode_switch").assertIsOn()
+        rule.onNodeWithTag("control_explain_switch").assertIsOff().performClick()
+        rule.waitForIdle()
         assertEquals(true, last)
     }
 
@@ -152,13 +160,13 @@ class FontScaleScreenshotTest {
     private fun homeShots(scale: String, fontScale: Float) {
         // Page 1 (original Words bubble) while it is the active one.
         home(fontScale, BubbleChromeStyle.ORIGINAL, page = 0)
-        rule.onNodeWithTag("bubble_active_words").assertIsDisplayed()
+        rule.onNodeWithTag("bubble_active_words", useUnmergedTree = true).assertIsDisplayed()
         rule.onRoot().captureRoboImage("$shots/home_words_bubble_active_font_$scale.png")
     }
 
     private fun homeMiniShots(scale: String, fontScale: Float) {
         home(fontScale, BubbleChromeStyle.COMPACT, page = 1)
-        rule.onNodeWithTag("bubble_active_mini").assertIsDisplayed()
+        rule.onNodeWithTag("bubble_active_mini", useUnmergedTree = true).assertIsDisplayed()
         rule.onRoot().captureRoboImage("$shots/home_mini_bubble_active_font_$scale.png")
     }
 
@@ -174,10 +182,10 @@ class FontScaleScreenshotTest {
         var chosen: BubbleChromeStyle? = null
         home(1.0f, BubbleChromeStyle.ORIGINAL, page = 1) { chosen = it }
         rule.onRoot().captureRoboImage("$shots/home_mini_bubble_choose_font_1.0.png")
-        rule.onNodeWithTag("bubble_unselected_mini").assertIsDisplayed()
+        rule.onNodeWithTag("bubble_unselected_mini", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithTag("bubble_page_mini").assertIsDisplayed().performClick()
         assertEquals(BubbleChromeStyle.COMPACT, chosen)
-        rule.onNodeWithTag("bubble_active_mini").assertIsDisplayed()
+        rule.onNodeWithTag("bubble_active_mini", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -205,8 +213,16 @@ class FontScaleScreenshotTest {
     @Test
     fun home_stats_pages_font_1_6() {
         home(1.6f, BubbleChromeStyle.ORIGINAL, page = HomeCarouselPolicy.PAGE_WORDS_SPOKEN)
-        rule.onNodeWithText("1,240", substring = true).assertIsDisplayed()
+        rule.onNodeWithContentDescription("1,240", substring = true).assertIsDisplayed()
+        rule.onNodeWithContentDescription("words you said", substring = true).assertIsDisplayed()
         rule.onRoot().captureRoboImage("$shots/home_stats_words_font_1.6.png")
+    }
+
+    @Test
+    fun home_speed_page_font_1_6() {
+        home(1.6f, BubbleChromeStyle.ORIGINAL, page = HomeCarouselPolicy.PAGE_WPM)
+        rule.onNodeWithContentDescription("words in 1 minute", substring = true).assertIsDisplayed()
+        rule.onRoot().captureRoboImage("$shots/home_stats_speed_font_1.6.png")
     }
 
     @Test

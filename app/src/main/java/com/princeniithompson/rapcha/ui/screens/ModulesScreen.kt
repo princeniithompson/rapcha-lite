@@ -1,17 +1,10 @@
 package com.princeniithompson.rapcha.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,35 +14,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -62,25 +48,36 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.princeniithompson.rapcha.R
 import com.princeniithompson.rapcha.data.ModuleItem
-import com.princeniithompson.rapcha.data.TargetLanguageItem
-import com.princeniithompson.rapcha.data.ToneItem
 import com.princeniithompson.rapcha.data.ToneRepository
 import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
-import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
+import com.princeniithompson.rapcha.ui.components.RapchaTabTopBar
+import com.princeniithompson.rapcha.ui.expressive.BarIcon
+import com.princeniithompson.rapcha.ui.expressive.CookieFab
+import com.princeniithompson.rapcha.ui.expressive.CookieIcon
+import com.princeniithompson.rapcha.ui.expressive.LocalRapchaSnack
+import com.princeniithompson.rapcha.ui.expressive.PillStyle
+import com.princeniithompson.rapcha.ui.expressive.RapchaMotion
+import com.princeniithompson.rapcha.ui.expressive.RapchaPill
+import com.princeniithompson.rapcha.ui.expressive.RapchaSheet
+import com.princeniithompson.rapcha.ui.expressive.RapchaSwitch
+import com.princeniithompson.rapcha.ui.expressive.RapchaType
+import com.princeniithompson.rapcha.ui.expressive.SnackKind
+import com.princeniithompson.rapcha.ui.expressive.SquareCookie
+import com.princeniithompson.rapcha.ui.expressive.pageIn
+import com.princeniithompson.rapcha.ui.expressive.rememberShortTap
+import com.princeniithompson.rapcha.ui.expressive.shortTap
 
 private enum class ModulesSubScreen {
     MAIN,
@@ -121,14 +118,14 @@ fun ModulesScreen(
             BackHandler { subScreenName = ModulesSubScreen.MAIN.name }
             ConfigureToneScreen(
                 onClose = { subScreenName = ModulesSubScreen.MAIN.name },
-                modifier = modifier
+                modifier = modifier.pageIn()
             )
         }
         ModulesSubScreen.CONFIGURE_LANGUAGE -> {
             BackHandler { subScreenName = ModulesSubScreen.MAIN.name }
             ConfigureTargetLanguageScreen(
                 onClose = { subScreenName = ModulesSubScreen.MAIN.name },
-                modifier = modifier
+                modifier = modifier.pageIn()
             )
         }
         ModulesSubScreen.CONFIGURE_REPLY -> {
@@ -139,7 +136,7 @@ fun ModulesScreen(
                     activeHistoryPersonaId = personaId
                     subScreenName = ModulesSubScreen.PERSONA_HISTORY.name
                 },
-                modifier = modifier
+                modifier = modifier.pageIn()
             )
         }
         ModulesSubScreen.PERSONA_HISTORY -> {
@@ -149,13 +146,28 @@ fun ModulesScreen(
                 PersonaHistoryCoachScreen(
                     personaId = personaId,
                     onBack = { subScreenName = ModulesSubScreen.CONFIGURE_REPLY.name },
-                    modifier = modifier
+                    modifier = modifier.pageIn()
                 )
             } else {
                 subScreenName = ModulesSubScreen.CONFIGURE_REPLY.name
             }
         }
     }
+}
+
+private fun moduleDescription(module: ModuleItem): String = when (module.id) {
+    ToneRepository.MODULE_GRAMMAR -> "Fixes spelling and grammar"
+    ToneRepository.MODULE_TRANSLATE -> "Turns your words into another language"
+    ToneRepository.MODULE_REPLY -> "Writes a reply to a message for you"
+    ToneRepository.MODULE_TONE -> "Rewrites your words in a new tone"
+    else -> module.query
+}
+
+private fun moduleSubLabel(moduleId: String): String = when (moduleId) {
+    ToneRepository.MODULE_TRANSLATE -> "Languages"
+    ToneRepository.MODULE_TONE -> "Tones"
+    ToneRepository.MODULE_REPLY -> "Replies"
+    else -> "Configure"
 }
 
 @Composable
@@ -167,6 +179,7 @@ private fun ModulesMainContent(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val snack = LocalRapchaSnack.current
     val allModules by ToneRepository.modules.collectAsState()
     var workingOrderIds by remember { mutableStateOf(allModules.map { it.id }) }
     val reorderHistory = remember { ReorderHistoryStack() }
@@ -176,8 +189,6 @@ private fun ModulesMainContent(
     var editingModuleId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingModuleId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Page-scoped Undo/Redo: while on Modules page, user can undo/redo freely.
-    // Once user leaves Modules page (switches tab or opens sub-page), auto-save & clear history.
     DisposableEffect(Unit) {
         onDispose {
             ToneRepository.reorderModules(workingOrderIds)
@@ -226,188 +237,132 @@ private fun ModulesMainContent(
         }
     }
 
-    val canUndo = reorderHistory.canUndo
-    val canRedo = reorderHistory.canRedo
+    val fabBottom by animateDpAsState(
+        targetValue = if (snack.message != null) 84.dp else 20.dp,
+        animationSpec = RapchaMotion.bounce(450),
+        label = "mod_fab_bottom"
+    )
+    val c = MaterialTheme.colorScheme
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() }
-            ) {
-                selectedModuleId = null
-            }
+            .background(c.background)
             .testTag("modules_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
-    Column(
-        modifier = Modifier
-            .widthIn(max = AdaptiveContentMaxWidth)
-            .fillMaxSize()
-            .padding(horizontal = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // Rapcha top app bar with compact top-right Undo / Redo arrows
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 2.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            HamburgerMenuButton(
-                alertCount = drawerAlertCount,
-                onClick = onOpenMenu,
-                modifier = Modifier.align(Alignment.CenterStart)
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.align(Alignment.Center)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_lifebuoy_ring),
-                    contentDescription = "Rapcha Logo",
-                    modifier = Modifier
-                        .size(34.dp)
-                        .padding(end = 8.dp)
-                )
-                Text(
-                    text = "Rapcha",
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            UndoRedoActionRow(
-                canUndo = canUndo,
-                canRedo = canRedo,
-                onUndo = {
-                    val restored = reorderHistory.undo(workingOrderIds) ?: return@UndoRedoActionRow
-                    HapticFeedbackHelper.triggerSwapTick(context, view)
-                    workingOrderIds = restored
-                    ToneRepository.reorderModules(restored)
-                },
-                onRedo = {
-                    val restored = reorderHistory.redo(workingOrderIds) ?: return@UndoRedoActionRow
-                    HapticFeedbackHelper.triggerSwapTick(context, view)
-                    workingOrderIds = restored
-                    ToneRepository.reorderModules(restored)
-                },
-                testTagPrefix = "modules",
-                modifier = Modifier.align(Alignment.CenterEnd)
-            )
-        }
-
         Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .widthIn(max = AdaptiveContentMaxWidth)
+                .fillMaxSize()
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Smoothly expandable Top Inspector Card (shown only when a chip is selected)
-            AnimatedVisibility(
-                visible = selectedModule != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                selectedModule?.let { module ->
-                    ModuleInspectorCard(
-                        module = module,
-                        onDelete = { deletingModuleId = module.id },
-                        onEdit = { editingModuleId = module.id },
-                        onConfigure = { onConfigureModule(module.id) },
-                        onToggleEnabled = {
-                            ToneRepository.setModuleEnabled(module.id, !module.enabled)
+            RapchaTabTopBar(
+                alertCount = drawerAlertCount,
+                onOpenMenu = onOpenMenu,
+                trailing = {
+                    UndoRedoActionRow(
+                        canUndo = reorderHistory.canUndo,
+                        canRedo = reorderHistory.canRedo,
+                        onUndo = {
+                            val restored = reorderHistory.undo(workingOrderIds) ?: return@UndoRedoActionRow
+                            HapticFeedbackHelper.triggerSwapTick(context, view)
+                            workingOrderIds = restored
+                            ToneRepository.reorderModules(restored)
                         },
-                        modifier = Modifier.padding(bottom = 20.dp)
+                        onRedo = {
+                            val restored = reorderHistory.redo(workingOrderIds) ?: return@UndoRedoActionRow
+                            HapticFeedbackHelper.triggerSwapTick(context, view)
+                            workingOrderIds = restored
+                            ToneRepository.reorderModules(restored)
+                        },
+                        testTagPrefix = "modules"
                     )
                 }
-            }
-
-            if (selectedModule == null) {
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
-            // Centered wrapped draggable chip cloud with live automatic swap-while-dragging
-            DraggableChipCloud(
-                items = chipItems,
-                selectedId = selectedModuleId,
-                onChipClick = { id ->
-                    selectedModuleId = if (selectedModuleId == id) null else id
-                },
-                onDragStarted = { startIds ->
-                    orderBeforeDrag = startIds
-                },
-                onReorder = { orderedIds ->
-                    workingOrderIds = orderedIds
-                },
-                onDragFinished = { finalIds ->
-                    workingOrderIds = finalIds
-                    if (orderBeforeDrag.isNotEmpty() && orderBeforeDrag != finalIds) {
-                        reorderHistory.recordTransition(orderBeforeDrag, finalIds)
-                    }
-                    ToneRepository.reorderModules(finalIds)
-                },
-                testTagPrefix = "module_chip"
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Text(
-                text = "Hold and drag an item to reorder the display sequence of your modules. And also you can tap to get more detailed customization of your modules.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                textAlign = TextAlign.Center,
+            Column(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() }
-                    ) { selectedModuleId = null }
-                    .padding(horizontal = 12.dp)
-            )
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 112.dp)
+            ) {
+                Text(
+                    text = "Modules",
+                    style = RapchaType.PageTitle,
+                    color = c.onBackground,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp)
+                )
 
-            Spacer(
-                modifier = Modifier
-                    .height(24.dp)
-                    .fillMaxWidth()
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() }
-                    ) { selectedModuleId = null }
-            )
+                GridHintRow(
+                    firstIcon = Icons.Rounded.OpenWith,
+                    firstText = "Hold to move",
+                    secondIcon = Icons.Rounded.TouchApp,
+                    secondText = "Tap to open"
+                )
+
+                DraggableChipCloud(
+                    items = chipItems,
+                    selectedId = selectedModuleId,
+                    onChipClick = { id -> selectedModuleId = id },
+                    onDragStarted = { startIds -> orderBeforeDrag = startIds },
+                    onReorder = { orderedIds -> workingOrderIds = orderedIds },
+                    onDragFinished = { finalIds ->
+                        workingOrderIds = finalIds
+                        if (orderBeforeDrag.isNotEmpty() && orderBeforeDrag != finalIds) {
+                            reorderHistory.recordTransition(orderBeforeDrag, finalIds)
+                        }
+                        ToneRepository.reorderModules(finalIds)
+                    },
+                    testTagPrefix = "module_chip",
+                    modifier = Modifier.padding(horizontal = 10.dp)
+                )
+            }
         }
 
-        // Tactile centered circular + button above the bottom navigation bar
-        CenteredAddCircleButton(
+        CookieFab(
             contentDescription = "Create new module",
             onClick = { showCreateDialog = true },
-            testTag = "create_new_module_button",
-            modifier = Modifier.padding(top = 8.dp, bottom = 18.dp)
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = fabBottom)
+                .testTag("create_new_module_button")
         )
     }
+
+    selectedModule?.let { module ->
+        ModuleInspectorSheet(
+            module = module,
+            onDismiss = { selectedModuleId = null },
+            onDelete = { deletingModuleId = module.id },
+            onEdit = { editingModuleId = module.id },
+            onConfigure = {
+                selectedModuleId = null
+                onConfigureModule(module.id)
+            },
+            onToggleEnabled = {
+                ToneRepository.setModuleEnabled(module.id, !module.enabled)
+            }
+        )
     }
 
     if (showCreateDialog) {
         ItemEditorModalDialog(
-            title = "Module",
-            bodyLabel = "Query",
-            bodyPlaceholder = "Ex: Add emojis inside the target text...",
+            title = "New module",
+            namePlaceholder = "Name",
+            bodyLabel = "What should it do?",
+            bodyPlaceholder = "Like: Add emojis to my text",
             bodyRequired = true,
             showIconPicker = true,
             confirmLabel = "Save",
+            emptyNameError = "Type a name first",
+            emptyBodyError = "Tell it what to do",
             isDuplicateName = { candidate -> ToneRepository.isModuleNameDuplicate(candidate) },
             onDismiss = { showCreateDialog = false },
             onConfirm = { name, query, emoji, iconKey, colorKey ->
                 if (ToneRepository.addCustomModule(name, query, emoji, iconKey, colorKey)) {
                     showCreateDialog = false
+                    snack.show("Added")
                 }
             }
         )
@@ -415,9 +370,10 @@ private fun ModulesMainContent(
 
     editingModule?.let { target ->
         ItemEditorModalDialog(
-            title = "Edit Module",
-            bodyLabel = "Query",
-            bodyPlaceholder = "Ex: Add emojis inside the target text...",
+            title = "Edit module",
+            namePlaceholder = "Name",
+            bodyLabel = "What should it do?",
+            bodyPlaceholder = "Like: Add emojis to my text",
             bodyRequired = true,
             initialName = target.name,
             initialBody = target.query,
@@ -425,7 +381,9 @@ private fun ModulesMainContent(
             initialEmoji = target.iconEmoji,
             initialIconKey = target.iconKey,
             initialColorKey = target.iconColorKey,
-            confirmLabel = "Update",
+            confirmLabel = "Save",
+            emptyNameError = "Type a name first",
+            emptyBodyError = "Tell it what to do",
             isDuplicateName = { candidate ->
                 ToneRepository.isModuleNameDuplicate(candidate, excludeId = target.id)
             },
@@ -433,6 +391,8 @@ private fun ModulesMainContent(
             onConfirm = { name, query, emoji, iconKey, colorKey ->
                 if (ToneRepository.editCustomModule(target.id, name, query, emoji, iconKey, colorKey)) {
                     editingModuleId = null
+                    selectedModuleId = null
+                    snack.show("Saved")
                 }
             }
         )
@@ -447,183 +407,152 @@ private fun ModulesMainContent(
                 ToneRepository.deleteCustomModule(target.id)
                 if (selectedModuleId == target.id) selectedModuleId = null
                 deletingModuleId = null
+                snack.show("Deleted", icon = Icons.Rounded.DeleteOutline, kind = SnackKind.Removed)
             }
         )
     }
 }
 
 @Composable
-private fun ModuleInspectorCard(
-    module: ModuleItem,
-    onDelete: () -> Unit,
-    onEdit: () -> Unit,
-    onConfigure: () -> Unit,
-    onToggleEnabled: () -> Unit,
+internal fun GridHintRow(
+    firstIcon: ImageVector,
+    firstText: String,
+    secondIcon: ImageVector,
+    secondText: String,
     modifier: Modifier = Modifier
 ) {
-    val canMutate = !module.isBuiltIn
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+    val soft = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() }
-            ) { /* absorb tap so inspector stays open */ }
-            .testTag("module_inspector_card")
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Module",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val inspectorIconKey = when {
-                    module.iconEmoji.isNotBlank() -> ""
-                    module.iconKey.isNotBlank() -> module.iconKey
-                    else -> CuratedIconCatalog.builtInModuleIconKey(module.id)
-                }
-                if (module.iconEmoji.isNotBlank() || inspectorIconKey.isNotBlank()) {
-                    ItemBadgeGlyph(
-                        iconEmoji = module.iconEmoji,
-                        iconKey = inspectorIconKey,
-                        iconColorKey = module.iconColorKey,
-                        defaultTint = MaterialTheme.colorScheme.primary,
-                        iconSize = 19.dp,
-                        emojiSize = 18.sp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(
-                    text = module.name,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = "Query",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = module.query,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 15.sp,
-                fontWeight = if (module.isBuiltIn) FontWeight.Bold else FontWeight.Normal,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Side-by-side Delete & Edit buttons (enabled ONLY for custom modules)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                InspectorOutlineButton(
-                    icon = Icons.Outlined.Delete,
-                    label = "Delete",
-                    enabled = canMutate,
-                    onClick = onDelete,
-                    testTag = "inspector_delete_button",
-                    modifier = Modifier.weight(1f)
-                )
-                InspectorOutlineButton(
-                    icon = Icons.Outlined.Edit,
-                    label = "Edit",
-                    enabled = canMutate,
-                    onClick = onEdit,
-                    testTag = "inspector_edit_button",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // Full-width Configure button ONLY for Translate and Tone
-            if (module.isConfigurable) {
-                Spacer(modifier = Modifier.height(10.dp))
-                InspectorOutlineButton(
-                    icon = Icons.Outlined.Build,
-                    label = "Configure",
-                    enabled = true,
-                    onClick = onConfigure,
-                    testTag = "inspector_configure_button",
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Full-width Disable / Enable toggle button
-            InspectorOutlineButton(
-                icon = if (module.enabled) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                label = if (module.enabled) "Disable" else "Enable",
-                enabled = true,
-                onClick = onToggleEnabled,
-                testTag = "inspector_toggle_button",
-                modifier = Modifier.fillMaxWidth()
-            )
+            Icon(firstIcon, contentDescription = null, tint = soft, modifier = Modifier.size(17.dp))
+            Text(firstText, style = RapchaType.Small, color = soft)
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(secondIcon, contentDescription = null, tint = soft, modifier = Modifier.size(17.dp))
+            Text(secondText, style = RapchaType.Small, color = soft)
         }
     }
 }
 
 @Composable
-internal fun InspectorOutlineButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier
+private fun ModuleInspectorSheet(
+    module: ModuleItem,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+    onEdit: () -> Unit,
+    onConfigure: () -> Unit,
+    onToggleEnabled: () -> Unit
 ) {
-    val contentTint = if (enabled) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+    val c = MaterialTheme.colorScheme
+    val canMutate = !module.isBuiltIn
+    val inspectorIconKey = when {
+        module.iconEmoji.isNotBlank() -> ""
+        module.iconKey.isNotBlank() -> module.iconKey
+        else -> CuratedIconCatalog.builtInModuleIconKey(module.id)
     }
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outline.copy(alpha = if (enabled) 0.7f else 0.3f)
-        ),
-        modifier = modifier
-            .height(48.dp)
-            .testTag(testTag)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = contentTint,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = label,
-            color = contentTint,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
+
+    RapchaSheet(
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("module_inspector_card"),
+        actions = if (canMutate) {
+            { _ ->
+                RapchaPill(
+                    text = "Edit",
+                    icon = Icons.Rounded.Edit,
+                    style = PillStyle.Soft,
+                    onClick = { onEdit() },
+                    modifier = Modifier.testTag("inspector_edit_button")
+                )
+                RapchaPill(
+                    text = "Delete",
+                    icon = Icons.Rounded.DeleteOutline,
+                    style = PillStyle.SoftDanger,
+                    onClick = { onDelete() },
+                    modifier = Modifier.testTag("inspector_delete_button")
+                )
+            }
+        } else null
+    ) { close ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(Modifier.graphicsLayer { alpha = if (module.enabled) 1f else 0.5f }) {
+                CookieIcon(
+                    icon = null,
+                    size = 56.dp,
+                    container = c.surfaceContainerHigh,
+                    content = c.primary,
+                    glyph = {
+                        ItemBadgeGlyph(
+                            iconEmoji = module.iconEmoji,
+                            iconKey = inspectorIconKey,
+                            iconColorKey = module.iconColorKey,
+                            defaultTint = c.primary,
+                            iconSize = 28.dp,
+                            emojiSize = 30.sp
+                        )
+                    }
+                )
+            }
+            Column(modifier = Modifier.weight(1f).padding(top = 2.dp)) {
+                Text(
+                    text = module.name,
+                    style = RapchaType.Name,
+                    color = c.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = moduleDescription(module),
+                    style = RapchaType.Soft,
+                    color = c.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            RapchaSwitch(
+                checked = module.enabled,
+                onCheckedChange = { onToggleEnabled() },
+                modifier = Modifier.testTag("inspector_toggle_button")
+            )
+        }
+
+        if (module.isConfigurable) {
+            Spacer(modifier = Modifier.height(18.dp))
+            RapchaPill(
+                text = moduleSubLabel(module.id),
+                icon = Icons.Rounded.Tune,
+                style = PillStyle.Main,
+                onClick = { close { onConfigure() } },
+                trailing = {
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = c.onPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("inspector_configure_button")
+            )
+        }
+
     }
 }
 
@@ -638,6 +567,7 @@ private fun ConfigureToneScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val snack = LocalRapchaSnack.current
     val repoTones by ToneRepository.tones.collectAsState()
     var orderedIds by remember { mutableStateOf(repoTones.map { it.id }) }
     val reorderHistory = remember { ReorderHistoryStack() }
@@ -680,6 +610,7 @@ private fun ConfigureToneScreen(
 
     SubConfigChipCloudScaffold(
         title = "Tone",
+        titleIcon = Icons.Rounded.SentimentSatisfiedAlt,
         items = displayTones.map {
             CloudChipItem(
                 id = it.id,
@@ -718,7 +649,7 @@ private fun ConfigureToneScreen(
             onClose()
         },
         onAddClick = { showCreateDialog = true },
-        onChipClick = { id -> selectedId = if (selectedId == id) null else id },
+        onChipClick = { id -> selectedId = id },
         onClearSelection = { selectedId = null },
         onDragStarted = { startIds -> orderBeforeDrag = startIds },
         onReorderDraft = { newOrder -> orderedIds = newOrder },
@@ -734,29 +665,27 @@ private fun ConfigureToneScreen(
         onToggleSelected = {
             selectedTone?.let { ToneRepository.setToneEnabled(it.id, !it.enabled) }
         },
-        onSaveAndClose = {
-            ToneRepository.reorderTones(orderedIds)
-            reorderHistory.clear()
-            onClose()
-        },
         testTagPrefix = "config_tone",
         modifier = modifier
     )
 
     if (showCreateDialog) {
         ItemEditorModalDialog(
-            title = "New Tone",
-            namePlaceholder = "Ex: Vibe Coding",
-            bodyLabel = "System Instruction",
-            bodyPlaceholder = "Ex: You are a vibe coding engineer who formats the user's message clearly and practically...",
+            title = "New tone",
+            namePlaceholder = "Name",
+            bodyLabel = "How should it sound?",
+            bodyPlaceholder = "Like: Calm, kind and short",
             bodyRequired = true,
             showIconPicker = true,
             confirmLabel = "Save",
+            emptyNameError = "Type a name first",
+            emptyBodyError = "Tell it how to sound",
             isDuplicateName = { candidate -> ToneRepository.isToneNameDuplicate(candidate) },
             onDismiss = { showCreateDialog = false },
             onConfirm = { name, instruction, emoji, iconKey, colorKey ->
                 if (ToneRepository.addCustomTone(name, instruction, emoji, iconKey, colorKey)) {
                     showCreateDialog = false
+                    snack.show("Added")
                 }
             }
         )
@@ -764,10 +693,10 @@ private fun ConfigureToneScreen(
 
     editingTone?.let { target ->
         ItemEditorModalDialog(
-            title = "Edit Tone",
-            namePlaceholder = "Ex: Vibe Coding",
-            bodyLabel = "System Instruction",
-            bodyPlaceholder = "Describe how Rapcha should rewrite text in this tone...",
+            title = "Edit tone",
+            namePlaceholder = "Name",
+            bodyLabel = "How should it sound?",
+            bodyPlaceholder = "Like: Calm, kind and short",
             bodyRequired = true,
             initialName = target.name,
             initialBody = target.instruction,
@@ -775,7 +704,9 @@ private fun ConfigureToneScreen(
             initialEmoji = target.iconEmoji,
             initialIconKey = target.iconKey,
             initialColorKey = target.iconColorKey,
-            confirmLabel = "Update",
+            confirmLabel = "Save",
+            emptyNameError = "Type a name first",
+            emptyBodyError = "Tell it how to sound",
             isDuplicateName = { candidate ->
                 ToneRepository.isToneNameDuplicate(candidate, excludeId = target.id)
             },
@@ -783,6 +714,8 @@ private fun ConfigureToneScreen(
             onConfirm = { name, instruction, emoji, iconKey, colorKey ->
                 if (ToneRepository.editCustomTone(target.id, name, instruction, emoji, iconKey, colorKey)) {
                     editingToneId = null
+                    selectedId = null
+                    snack.show("Saved")
                 }
             }
         )
@@ -797,6 +730,7 @@ private fun ConfigureToneScreen(
                 ToneRepository.deleteCustomTone(target.id)
                 if (selectedId == target.id) selectedId = null
                 deletingToneId = null
+                snack.show("Deleted", icon = Icons.Rounded.DeleteOutline, kind = SnackKind.Removed)
             }
         )
     }
@@ -806,6 +740,25 @@ private fun ConfigureToneScreen(
 // Sub-Configuration Screen: Target Language
 // =============================================================================
 
+private fun splitLeadingEmoji(raw: String): Pair<String, String> {
+    val trimmed = raw.trim()
+    val firstSpace = trimmed.indexOf(' ')
+    if (firstSpace > 0) {
+        val head = trimmed.substring(0, firstSpace)
+        val hasLetterOrDigit = head.any { it.isLetterOrDigit() }
+        if (!hasLetterOrDigit) {
+            return head to trimmed.substring(firstSpace + 1).trim()
+        }
+    }
+    return "" to trimmed
+}
+
+private fun combineFlagAndName(flagOrEmoji: String, name: String): String {
+    val cleanName = splitLeadingEmoji(name).second
+    val raw = if (flagOrEmoji.isNotBlank()) "$flagOrEmoji $cleanName" else cleanName
+    return raw.trim().take(ToneRepository.MAX_NAME_LENGTH)
+}
+
 @Composable
 private fun ConfigureTargetLanguageScreen(
     onClose: () -> Unit,
@@ -813,6 +766,7 @@ private fun ConfigureTargetLanguageScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val snack = LocalRapchaSnack.current
     val repoLanguages by ToneRepository.languages.collectAsState()
     var orderedIds by remember { mutableStateOf(repoLanguages.map { it.id }) }
     val reorderHistory = remember { ReorderHistoryStack() }
@@ -853,15 +807,30 @@ private fun ConfigureTargetLanguageScreen(
         deletingLangId?.let { id -> displayLanguages.firstOrNull { it.id == id } }
     }
 
+    val selectedSplit = selectedLang?.let { splitLeadingEmoji(it.name) }
+
     SubConfigChipCloudScaffold(
-        title = "Target Language",
-        items = displayLanguages.map { CloudChipItem(it.id, it.name, it.enabled) },
+        title = "Languages",
+        titleIcon = Icons.Rounded.Translate,
+        items = displayLanguages.map { lang ->
+            val (flag, plainName) = splitLeadingEmoji(lang.name)
+            CloudChipItem(
+                id = lang.id,
+                label = plainName,
+                enabled = lang.enabled,
+                iconEmoji = flag,
+                iconKey = if (flag.isEmpty()) "translate" else ""
+            )
+        },
         selectedId = selectedId,
-        selectedName = selectedLang?.name,
-        selectedEmoji = "",
-        selectedIconKey = "",
+        selectedName = selectedSplit?.second,
+        selectedEmoji = selectedSplit?.first.orEmpty(),
+        selectedIconKey = if (selectedSplit?.first.isNullOrEmpty()) "translate" else "",
         selectedColorKey = "",
-        selectedDetail = selectedLang?.instruction?.takeIf { it.isNotBlank() },
+        selectedDetail = selectedLang?.let { lang ->
+            lang.instruction.takeIf { it.isNotBlank() }
+                ?: "Translate into ${splitLeadingEmoji(lang.name).second}."
+        },
         selectedCanMutate = selectedLang?.let { !it.isDefault } ?: false,
         selectedEnabled = selectedLang?.enabled ?: true,
         canUndo = reorderHistory.canUndo,
@@ -884,7 +853,7 @@ private fun ConfigureTargetLanguageScreen(
             onClose()
         },
         onAddClick = { showCreateDialog = true },
-        onChipClick = { id -> selectedId = if (selectedId == id) null else id },
+        onChipClick = { id -> selectedId = id },
         onClearSelection = { selectedId = null },
         onDragStarted = { startIds -> orderBeforeDrag = startIds },
         onReorderDraft = { newOrder -> orderedIds = newOrder },
@@ -900,64 +869,78 @@ private fun ConfigureTargetLanguageScreen(
         onToggleSelected = {
             selectedLang?.let { ToneRepository.setLanguageEnabled(it.id, !it.enabled) }
         },
-        onSaveAndClose = {
-            ToneRepository.reorderLanguages(orderedIds)
-            reorderHistory.clear()
-            onClose()
-        },
         testTagPrefix = "config_language",
         modifier = modifier
     )
 
     if (showCreateDialog) {
         ItemEditorModalDialog(
-            title = "New Language",
-            namePlaceholder = "Ex: \uD83C\uDDF3\uD83C\uDDEC Pidgin or \uD83C\uDDEC\uD83C\uDDED Twi",
-            bodyLabel = "Dialect / Style Note (Optional)",
-            bodyPlaceholder = "Optional note (e.g., Translate into natural everyday Nigerian Pidgin)",
+            title = "New language",
+            namePlaceholder = "Like Pidgin or Twi",
+            bodyLabel = "How should it sound?",
+            bodyPlaceholder = "Like: Everyday Nigerian Pidgin, not perfect English",
             bodyRequired = false,
+            showIconPicker = true,
+            pickerShowFlagsTab = true,
+            pickerShowIconsTab = false,
+            defaultPickerIcon = Icons.Rounded.Flag,
             confirmLabel = "Save",
+            emptyNameError = "Type a language first",
             isDuplicateName = { candidate -> ToneRepository.isLanguageNameDuplicate(candidate) },
             onDismiss = { showCreateDialog = false },
-            onConfirm = { name, instruction, _, _, _ ->
-                if (ToneRepository.addCustomLanguage(name, instruction)) {
+            onConfirm = { name, instruction, emoji, _, _ ->
+                val fullName = combineFlagAndName(emoji, name)
+                if (ToneRepository.addCustomLanguage(fullName, instruction)) {
                     showCreateDialog = false
+                    snack.show("Added")
                 }
             }
         )
     }
 
     editingLang?.let { target ->
+        val (initialFlag, initialPlain) = splitLeadingEmoji(target.name)
         ItemEditorModalDialog(
-            title = "Edit Language",
-            namePlaceholder = "Ex: \uD83C\uDDF3\uD83C\uDDEC Pidgin",
-            bodyLabel = "Dialect / Style Note (Optional)",
-            bodyPlaceholder = "Optional dialect or translation instruction...",
+            title = "Edit language",
+            namePlaceholder = "Like Pidgin or Twi",
+            bodyLabel = "How should it sound?",
+            bodyPlaceholder = "Like: Everyday Nigerian Pidgin, not perfect English",
             bodyRequired = false,
-            initialName = target.name,
+            initialName = initialPlain,
             initialBody = target.instruction,
-            confirmLabel = "Update",
+            showIconPicker = true,
+            initialEmoji = initialFlag,
+            pickerShowFlagsTab = true,
+            pickerShowIconsTab = false,
+            defaultPickerIcon = Icons.Rounded.Flag,
+            confirmLabel = "Save",
+            emptyNameError = "Type a language first",
             isDuplicateName = { candidate ->
                 ToneRepository.isLanguageNameDuplicate(candidate, excludeId = target.id)
             },
             onDismiss = { editingLangId = null },
-            onConfirm = { name, instruction, _, _, _ ->
-                if (ToneRepository.editCustomLanguage(target.id, name, instruction)) {
+            onConfirm = { name, instruction, emoji, _, _ ->
+                val fullName = combineFlagAndName(emoji, name)
+                if (ToneRepository.editCustomLanguage(target.id, fullName, instruction)) {
                     editingLangId = null
+                    selectedId = null
+                    snack.show("Saved")
                 }
             }
         )
     }
 
     deletingLang?.let { target ->
+        val (_, plainName) = splitLeadingEmoji(target.name)
         ConfirmDeleteItemDialog(
             itemType = "language",
-            itemName = target.name,
+            itemName = plainName,
             onDismiss = { deletingLangId = null },
             onConfirm = {
                 ToneRepository.deleteCustomLanguage(target.id)
                 if (selectedId == target.id) selectedId = null
                 deletingLangId = null
+                snack.show("Deleted", icon = Icons.Rounded.DeleteOutline, kind = SnackKind.Removed)
             }
         )
     }
@@ -966,6 +949,7 @@ private fun ConfigureTargetLanguageScreen(
 @Composable
 private fun SubConfigChipCloudScaffold(
     title: String,
+    titleIcon: ImageVector,
     items: List<CloudChipItem>,
     selectedId: String?,
     selectedName: String?,
@@ -989,225 +973,183 @@ private fun SubConfigChipCloudScaffold(
     onEditSelected: () -> Unit,
     onDeleteSelected: () -> Unit,
     onToggleSelected: () -> Unit,
-    onSaveAndClose: () -> Unit,
     testTagPrefix: String,
     modifier: Modifier = Modifier
 ) {
+    val c = MaterialTheme.colorScheme
+    val snack = LocalRapchaSnack.current
+    val fabBottom by animateDpAsState(
+        targetValue = if (snack.message != null) 84.dp else 20.dp,
+        animationSpec = RapchaMotion.bounce(450),
+        label = "sub_fab_bottom"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() }
-            ) { onClearSelection() }
+            .background(c.background)
             .testTag("${testTagPrefix}_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
-    Column(
-        modifier = Modifier
-            .widthIn(max = AdaptiveContentMaxWidth)
-            .fillMaxSize()
-            .padding(horizontal = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // Top bar: Close (X) + Title + Top-right Undo / Redo arrows
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("${testTagPrefix}_close_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = "Close",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            UndoRedoActionRow(
-                canUndo = canUndo,
-                canRedo = canRedo,
-                onUndo = onUndo,
-                onRedo = onRedo,
-                testTagPrefix = testTagPrefix
-            )
-        }
-
         Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .widthIn(max = AdaptiveContentMaxWidth)
+                .fillMaxSize()
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
-
-            AnimatedVisibility(
-                visible = selectedName != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (selectedName != null) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 18.dp)
-                            .clickable(
-                                indication = null,
-                                interactionSource = remember { MutableInteractionSource() }
-                            ) {}
-                            .testTag("${testTagPrefix}_inspector_card")
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (selectedEmoji.isNotBlank() || selectedIconKey.isNotBlank()) {
-                                    ItemBadgeGlyph(
-                                        iconEmoji = selectedEmoji,
-                                        iconKey = selectedIconKey,
-                                        iconColorKey = selectedColorKey,
-                                        defaultTint = MaterialTheme.colorScheme.primary,
-                                        iconSize = 18.dp,
-                                        emojiSize = 17.sp
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                }
-                                Text(
-                                    text = selectedName,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (!selectedDetail.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = selectedDetail,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 13.sp,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                InspectorOutlineButton(
-                                    icon = Icons.Outlined.Delete,
-                                    label = "Delete",
-                                    enabled = selectedCanMutate,
-                                    onClick = onDeleteSelected,
-                                    testTag = "${testTagPrefix}_delete_button",
-                                    modifier = Modifier.weight(1f)
-                                )
-                                InspectorOutlineButton(
-                                    icon = Icons.Outlined.Edit,
-                                    label = "Edit",
-                                    enabled = selectedCanMutate,
-                                    onClick = onEditSelected,
-                                    testTag = "${testTagPrefix}_edit_button",
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            InspectorOutlineButton(
-                                icon = if (selectedEnabled) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                label = if (selectedEnabled) "Disable" else "Enable",
-                                enabled = true,
-                                onClick = onToggleSelected,
-                                testTag = "${testTagPrefix}_toggle_button",
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
+                BarIcon(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = onBack,
+                    modifier = Modifier.testTag("${testTagPrefix}_close_button")
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                UndoRedoActionRow(
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    onUndo = onUndo,
+                    onRedo = onRedo,
+                    testTagPrefix = testTagPrefix
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 112.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CookieIcon(
+                        icon = titleIcon,
+                        size = 44.dp,
+                        iconSize = 24.dp,
+                        container = c.primaryContainer,
+                        content = c.onPrimaryContainer
+                    )
+                    Text(
+                        text = title,
+                        style = RapchaType.PageTitle,
+                        color = c.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+
+                GridHintRow(
+                    firstIcon = Icons.Rounded.OpenWith,
+                    firstText = "Hold to move",
+                    secondIcon = Icons.Rounded.TouchApp,
+                    secondText = "Tap to open"
+                )
+
+                DraggableChipCloud(
+                    items = items,
+                    selectedId = selectedId,
+                    onChipClick = onChipClick,
+                    onDragStarted = onDragStarted,
+                    onReorder = onReorderDraft,
+                    onDragFinished = onDragFinished,
+                    testTagPrefix = "${testTagPrefix}_chip",
+                    modifier = Modifier.padding(horizontal = 10.dp)
+                )
             }
-
-            if (selectedName == null) {
-                Spacer(modifier = Modifier.height(14.dp))
-            }
-
-            DraggableChipCloud(
-                items = items,
-                selectedId = selectedId,
-                onChipClick = onChipClick,
-                onDragStarted = onDragStarted,
-                onReorder = onReorderDraft,
-                onDragFinished = onDragFinished,
-                testTagPrefix = "${testTagPrefix}_chip"
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
         }
 
-        // Caption + Tactile Centered Circular + Button + Save pill button anchored cleanly at bottom
-        Text(
-            text = "Hold and drag an item to reorder the display sequence of your modules. And also you can tap to get more detailed customization of your modules.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() }
-                ) { onClearSelection() }
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        CenteredAddCircleButton(
+        CookieFab(
             contentDescription = "Add $title",
             onClick = onAddClick,
-            testTag = "${testTagPrefix}_add_button"
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Button(
-            onClick = onSaveAndClose,
-            shape = RoundedCornerShape(26.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 14.dp)
-                .height(52.dp)
-                .testTag("${testTagPrefix}_save_button")
-        ) {
-            Text(
-                text = "Save",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
+                .align(Alignment.BottomCenter)
+                .padding(bottom = fabBottom)
+                .testTag("${testTagPrefix}_add_button")
+        )
     }
+
+    if (selectedName != null) {
+        RapchaSheet(
+            onDismiss = onClearSelection,
+            modifier = Modifier.testTag("${testTagPrefix}_inspector_card"),
+            actions = if (selectedCanMutate) {
+                { _ ->
+                    RapchaPill(
+                        text = "Edit",
+                        icon = Icons.Rounded.Edit,
+                        style = PillStyle.Soft,
+                        onClick = onEditSelected,
+                        modifier = Modifier.testTag("${testTagPrefix}_edit_button")
+                    )
+                    RapchaPill(
+                        text = "Delete",
+                        icon = Icons.Rounded.DeleteOutline,
+                        style = PillStyle.SoftDanger,
+                        onClick = onDeleteSelected,
+                        modifier = Modifier.testTag("${testTagPrefix}_delete_button")
+                    )
+                }
+            } else null
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(Modifier.graphicsLayer { alpha = if (selectedEnabled) 1f else 0.5f }) {
+                    CookieIcon(
+                        icon = null,
+                        size = 56.dp,
+                        container = c.surfaceContainerHigh,
+                        content = c.primary,
+                        glyph = {
+                            ItemBadgeGlyph(
+                                iconEmoji = selectedEmoji,
+                                iconKey = selectedIconKey,
+                                iconColorKey = selectedColorKey,
+                                defaultTint = c.primary,
+                                iconSize = 28.dp,
+                                emojiSize = 30.sp
+                            )
+                        }
+                    )
+                }
+                Column(modifier = Modifier.weight(1f).padding(top = 2.dp)) {
+                    Text(
+                        text = selectedName,
+                        style = RapchaType.Name,
+                        color = c.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!selectedDetail.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = selectedDetail,
+                            style = RapchaType.Soft,
+                            color = c.onSurfaceVariant,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                RapchaSwitch(
+                    checked = selectedEnabled,
+                    onCheckedChange = { onToggleSelected() },
+                    modifier = Modifier.testTag("${testTagPrefix}_toggle_button")
+                )
+            }
+
+        }
     }
 }
 
@@ -1220,63 +1162,72 @@ internal fun UndoRedoActionRow(
     testTagPrefix: String,
     modifier: Modifier = Modifier
 ) {
+    val visible = canUndo || canRedo
+    val scale by animateFloatAsState(if (visible) 1f else 0.6f, RapchaMotion.bounce(450), label = "ur_scale")
+    val alpha by animateFloatAsState(if (visible) 1f else 0f, RapchaMotion.smooth(250), label = "ur_alpha")
+    if (!visible && alpha <= 0.01f) return
+
+    val c = MaterialTheme.colorScheme
     Row(
-        modifier = modifier,
+        modifier = modifier
+            .padding(end = 8.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            },
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(
-            onClick = onUndo,
+        UndoRedoPill(
+            icon = Icons.AutoMirrored.Rounded.Undo,
+            contentDescription = "Undo",
             enabled = canUndo,
+            shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 8.dp, bottomEnd = 8.dp),
+            onClick = onUndo,
             modifier = Modifier.testTag("${testTagPrefix}_undo_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Undo,
-                contentDescription = "Undo reorder",
-                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = if (canUndo) 1f else 0.30f),
-                modifier = Modifier.size(22.dp)
-            )
-        }
-        IconButton(
-            onClick = onRedo,
+        )
+        UndoRedoPill(
+            icon = Icons.AutoMirrored.Rounded.Redo,
+            contentDescription = "Redo",
             enabled = canRedo,
+            shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 20.dp, bottomEnd = 20.dp),
+            onClick = onRedo,
             modifier = Modifier.testTag("${testTagPrefix}_redo_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Redo,
-                contentDescription = "Redo reorder",
-                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = if (canRedo) 1f else 0.30f),
-                modifier = Modifier.size(22.dp)
-            )
-        }
-    }
-}
-
-@Composable
-internal fun CenteredAddCircleButton(
-    contentDescription: String,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier
-) {
-    FloatingActionButton(
-        onClick = onClick,
-        shape = CircleShape,
-        containerColor = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-        elevation = FloatingActionButtonDefaults.elevation(
-            defaultElevation = 8.dp,
-            pressedElevation = 12.dp
-        ),
-        modifier = modifier
-            .size(66.dp)
-            .testTag(testTag)
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Add,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(32.dp)
         )
     }
 }
 
-
+@Composable
+private fun UndoRedoPill(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    shape: RoundedCornerShape,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = MaterialTheme.colorScheme
+    val tap = rememberShortTap()
+    val scale by animateFloatAsState(if (tap.down) 0.94f else 1f, RapchaMotion.bounce(350), label = "ur_btn_s")
+    Box(
+        modifier = modifier
+            .size(width = 46.dp, height = 40.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.38f
+            }
+            .background(c.surfaceContainerHigh, shape)
+            .shortTap(tap, after = 60L, enabled = enabled, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = c.onPrimaryContainer,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}

@@ -21,7 +21,10 @@ import com.princeniithompson.rapcha.service.FloatingBubbleManager
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.ui.VoiceTypingScreen
 import com.princeniithompson.rapcha.ui.VoiceTypingViewModel
+import androidx.lifecycle.lifecycleScope
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -39,6 +42,11 @@ class MainActivity : ComponentActivity() {
         com.princeniithompson.rapcha.data.CustomVocabularyRepository.init(this)
         com.princeniithompson.rapcha.data.ToneRepository.init(this)
         com.princeniithompson.rapcha.data.OnboardingRepository.init(this)
+        if (!com.princeniithompson.rapcha.data.OnboardingRepository.isOnboardingCompleted.value) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                com.princeniithompson.rapcha.ui.screens.onboarding.OnboardingPoster.warm(applicationContext)
+            }
+        }
         FloatingBubbleManager.init(this)
         if (savedInstanceState != null) {
             dictionaryDraft = savedInstanceState.getString(STATE_DICTIONARY_DRAFT)

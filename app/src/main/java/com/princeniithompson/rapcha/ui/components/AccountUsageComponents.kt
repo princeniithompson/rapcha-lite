@@ -25,9 +25,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SignalCellularAlt2Bar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -178,40 +178,53 @@ fun DrawerStandaloneUsageSection(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val trackColor = if (isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
+    val c = MaterialTheme.colorScheme
+    val isDark = c.background.luminance() < 0.5f
+    val trackColor = if (isDark) c.surfaceContainerHighest else c.outlineVariant.copy(alpha = 0.65f)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 8.dp)
+            .padding(horizontal = 2.dp)
             .testTag("drawer_usage_section"),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        StandaloneUsageLine(
-            icon = RapchaIcons.Modules,
-            label = "Modules",
-            progress = snapshot.modulesProgress,
-            rateLimited = snapshot.modulesRateLimited,
-            unlimitedOrOverflow = snapshot.modulesUnlimited || snapshot.modulesPaidOverflow,
-            trackColor = trackColor,
-            testTag = "usage_bar_modules"
+        Text(
+            text = "Today",
+            style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Section,
+            color = c.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp)
         )
-        StandaloneUsageLine(
-            icon = Icons.Rounded.CloudOff,
-            label = "Offline",
-            progress = snapshot.offlineProgress,
-            rateLimited = snapshot.offlineRateLimited,
-            unlimitedOrOverflow = snapshot.offlineUnlimited || snapshot.offlinePaidOverflow,
-            trackColor = trackColor,
-            testTag = "usage_bar_offline"
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(c.surface)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            StandaloneUsageLine(
+                icon = RapchaIcons.Modules,
+                label = "Modules",
+                remaining = snapshot.modulesRemaining,
+                usedProgress = snapshot.modulesProgress,
+                rateLimited = snapshot.modulesRateLimited,
+                unlimitedOrOverflow = snapshot.modulesUnlimited || snapshot.modulesPaidOverflow,
+                trackColor = trackColor,
+                testTag = "usage_bar_modules"
+            )
+            StandaloneUsageLine(
+                icon = Icons.Rounded.SignalCellularAlt2Bar,
+                label = "Backup",
+                remaining = snapshot.offlineRemaining,
+                usedProgress = snapshot.offlineProgress,
+                rateLimited = snapshot.offlineRateLimited,
+                unlimitedOrOverflow = snapshot.offlineUnlimited || snapshot.offlinePaidOverflow,
+                trackColor = trackColor,
+                testTag = "usage_bar_offline"
+            )
+        }
     }
 }
 
@@ -219,71 +232,85 @@ fun DrawerStandaloneUsageSection(
 private fun StandaloneUsageLine(
     icon: ImageVector,
     label: String,
-    progress: Float,
+    remaining: Int,
+    usedProgress: Float,
     rateLimited: Boolean,
     unlimitedOrOverflow: Boolean,
     trackColor: Color,
     testTag: String
 ) {
+    val c = MaterialTheme.colorScheme
     val barColor by animateColorAsState(
         targetValue = quotaStatusColor(
-            progress = progress,
+            progress = usedProgress,
             rateLimited = rateLimited,
             unlimitedOrOverflow = unlimitedOrOverflow
         ),
         animationSpec = spring(dampingRatio = 1f, stiffness = 900f),
         label = "${testTag}_color"
     )
-    val visualFillTarget = when {
+    // Bar shows what is LEFT per S16–S17 (full red if limit reached).
+    val leftFractionTarget = when {
         rateLimited -> 1f
-        unlimitedOrOverflow -> 0.14f
-        progress <= 0f -> 0.04f
-        else -> progress.coerceIn(0.04f, 1f)
+        unlimitedOrOverflow -> 1f
+        else -> (1f - usedProgress).coerceIn(0f, 1f)
     }
     val animatedFill by animateFloatAsState(
-        targetValue = visualFillTarget,
+        targetValue = leftFractionTarget,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
         label = "${testTag}_fill"
     )
+    val rightText = when {
+        rateLimited -> "Limit reached"
+        unlimitedOrOverflow -> "Unlimited"
+        remaining == 0 -> "Limit reached"
+        else -> "$remaining left"
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
+            com.princeniithompson.rapcha.ui.expressive.CookieIcon(
+                icon = icon,
+                size = 32.dp,
+                iconSize = 17.dp,
+                container = c.surfaceContainerHigh,
+                content = if (rateLimited || (!unlimitedOrOverflow && remaining == 0)) barColor else c.primary
             )
             Text(
                 text = label,
-                fontSize = 16.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onBackground,
-                textAlign = TextAlign.Start,
+                style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Row,
+                color = c.onSurface,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = rightText,
+                style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Small.copy(fontFeatureSettings = "tnum"),
+                color = if (rateLimited || (!unlimitedOrOverflow && remaining == 0)) barColor else c.onSurfaceVariant,
+                maxLines = 1
             )
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
+                .height(7.dp)
                 .clip(CircleShape)
                 .background(trackColor)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(animatedFill)
-                    .height(6.dp)
+                    .height(7.dp)
                     .clip(CircleShape)
                     .background(barColor)
             )
@@ -370,9 +397,9 @@ fun DailyUsageCard(
                 barTestTag = "usage_detail_bar_modules"
             )
 
-            // Bar 2: Offline push daily usage
+            // Bar 2: Backup daily usage
             UsageDetailRow(
-                label = "Offline push daily usage",
+                label = "Backup daily usage",
                 used = snapshot.offlineUsed,
                 limit = snapshot.offlineLimit,
                 remaining = snapshot.offlineRemaining,

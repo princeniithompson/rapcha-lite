@@ -2,11 +2,13 @@ package com.princeniithompson.rapcha.ui.screens.onboarding
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -21,15 +23,21 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ColorScheme
@@ -47,10 +55,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,10 +75,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.princeniithompson.rapcha.data.ThemeRepository
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 private const val TAG = "RapchaOnboardingWeb"
 
@@ -169,6 +183,88 @@ internal data class OnboardingThemePayload(
     }
 }
 
+/**
+ * The page address with the app's own colours, bar heights and step in it.
+ * The page reads them BEFORE its first paint, so it never shows a wrong colour or jumps.
+ */
+internal fun buildOnboardingUrl(
+    payload: OnboardingThemePayload,
+    topDp: Int,
+    bottomDp: Int,
+    step: Int
+): String {
+    fun hex(color: String) = color.removePrefix("#")
+    return ONBOARDING_ASSET_URL +
+        "?theme=${payload.theme}" +
+        "&background=${hex(payload.background)}" +
+        "&surface=${hex(payload.surface)}" +
+        "&surfaceLow=${hex(payload.surfaceLow)}" +
+        "&surfaceHigh=${hex(payload.surfaceHigh)}" +
+        "&onSurface=${hex(payload.onSurface)}" +
+        "&onSurfaceVariant=${hex(payload.onSurfaceVariant)}" +
+        "&primary=${hex(payload.primary)}" +
+        "&onPrimary=${hex(payload.onPrimary)}" +
+        "&primaryContainer=${hex(payload.primaryContainer)}" +
+        "&onPrimaryContainer=${hex(payload.onPrimaryContainer)}" +
+        "&top=${topDp.coerceAtLeast(0)}" +
+        "&bottom=${bottomDp.coerceAtLeast(0)}" +
+        "&step=${step.coerceIn(ONBOARDING_WEB_STEP_MIN, ONBOARDING_WEB_STEP_MAX)}"
+}
+
+/**
+ * The picture of the closed wrapper. It is stored inside the page file, so there is only one picture to keep.
+ * Compose shows it in the very first frame, while the WebView is still starting.
+ */
+internal object OnboardingPoster {
+    private const val START = "<img id=\"poster\" src=\"data:image/webp;base64,"
+
+    @Volatile
+    private var picture: ImageBitmap? = null
+
+    /** Call on a background thread a little earlier (app start, Settings page) to save some milliseconds. */
+    fun warm(context: Context) {
+        get(context)
+    }
+
+    @Synchronized
+    fun get(context: Context): ImageBitmap? {
+        picture?.let { return it }
+        return runCatching {
+            val page = context.applicationContext.assets.open(ONBOARDING_ASSET_PATH)
+                .use { String(it.readBytes(), Charsets.ISO_8859_1) }
+            val from = page.indexOf(START) + START.length
+            require(from >= START.length) { "no poster in the page" }
+            val bytes = Base64.decode(page.substring(from, page.indexOf('"', from)), Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.onFailure { Log.w(TAG, "No onboarding poster", it) }.getOrNull().also { picture = it }
+    }
+
+    fun clear() {
+        picture = null
+    }
+}
+
+/** Same place and size as #poster in the page: 78.804 % of the width, centred at 42 % of the 3D stage. */
+@Composable
+private fun OnboardingPosterPicture(picture: ImageBitmap, topInsetDp: Int) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val stageTop = maxOf(14, topInsetDp + 8).dp + 48.dp
+        val side = maxWidth * 0.78804f
+        if (maxWidth / maxHeight < 9f / 16f) {
+            Image(
+                bitmap = picture,
+                contentDescription = null,
+                modifier = Modifier
+                    .absoluteOffset(
+                        x = (maxWidth - side) / 2,
+                        y = stageTop + (maxHeight - stageTop) * 0.42f - side / 2
+                    )
+                    .size(side)
+            )
+        }
+    }
+}
+
 internal fun buildSetInsetsJs(topDp: Int, bottomDp: Int): String =
     "window.rapcha && window.rapcha.setInsets({top:${topDp.coerceAtLeast(0)}, bottom:${bottomDp.coerceAtLeast(0)}})"
 
@@ -208,7 +304,8 @@ internal class RapchaBridge(
     private val onRequestOverlay: () -> Unit,
     private val onRequestAccessibility: () -> Unit,
     private val onPermissionsDone: () -> Unit,
-    private val mainHandler: Handler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+    private val onPainted: () -> Unit = {}
 ) {
     @Volatile
     var isDisposed: Boolean = false
@@ -223,6 +320,7 @@ internal class RapchaBridge(
         mainHandler.post {
             if (isDisposed) return@post
             when (name) {
+                "painted", "shown" -> onPainted()
                 "ready" -> onReady()
                 "step" -> {
                     val step = payload.optInt("step", -1)
@@ -252,6 +350,9 @@ private class OnboardingWebViewHolder {
 /**
  * Full-screen edge-to-edge WebView host for the approved `rapcha_onboarding.html`
  * covering onboarding steps 1 to 3 (Pouch, Hello, Apps + permissions).
+ *
+ * Opening: frame 1 shows the stored picture of the wrapper, then the WebView starts behind it.
+ * The page has its own copy of the picture at the same place, so the change cannot be seen.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -351,6 +452,31 @@ internal fun OnboardingWebViewStage(
             val holder = remember { OnboardingWebViewHolder() }
             var isPageReady by remember { mutableStateOf(false) }
 
+            // First the picture of the wrapper, then the WebView: creating a WebView blocks the main thread,
+            // so it must wait until the picture is on the screen.
+            val context = LocalContext.current
+            val density = LocalDensity.current
+            val topInsetDp = (WindowInsets.systemBars.getTop(density) / density.density).roundToInt()
+            val bottomInsetDp = (WindowInsets.systemBars.getBottom(density) / density.density).roundToInt()
+            val poster = remember {
+                if (savedStep == ONBOARDING_WEB_STEP_MIN) OnboardingPoster.get(context) else null
+            }
+            var startWebView by remember { mutableStateOf(false) }
+            var pagePainted by remember { mutableStateOf(false) }
+            var showPoster by remember { mutableStateOf(poster != null) }
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                withFrameNanos { }
+                startWebView = true
+            }
+            LaunchedEffect(pagePainted) {
+                if (pagePainted) {
+                    delay(250)
+                    showPoster = false
+                    OnboardingPoster.clear()
+                }
+            }
+
             val bridge = remember {
                 RapchaBridge(
                     onReady = {
@@ -378,6 +504,9 @@ internal fun OnboardingWebViewStage(
                     },
                     onPermissionsDone = {
                         latestOnPermissionsDone()
+                    },
+                    onPainted = {
+                        pagePainted = true
                     }
                 )
             }
@@ -441,7 +570,7 @@ internal fun OnboardingWebViewStage(
                 holder.view?.evaluateJavascript(buildGoToJs(prevStep), null)
             }
 
-            AndroidView(
+            if (startWebView) AndroidView(
                 factory = { context ->
                     val created = runCatching {
                         WebView(context).apply {
@@ -561,7 +690,10 @@ internal fun OnboardingWebViewStage(
 
                             holder.view = this
                             addJavascriptInterface(bridge, RAPCHA_BRIDGE_NAME)
-                            loadUrl(ONBOARDING_ASSET_URL)
+                            holder.lastInsetsDp = topInsetDp to bottomInsetDp
+                            loadUrl(
+                                buildOnboardingUrl(latestThemePayload, topInsetDp, bottomInsetDp, latestSavedStep)
+                            )
                             post {
                                 if (!bridge.isDisposed) {
                                     ViewCompat.requestApplyInsets(this)
@@ -590,6 +722,7 @@ internal fun OnboardingWebViewStage(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+            if (showPoster && poster != null) OnboardingPosterPicture(poster, topInsetDp)
         }
     }
 }

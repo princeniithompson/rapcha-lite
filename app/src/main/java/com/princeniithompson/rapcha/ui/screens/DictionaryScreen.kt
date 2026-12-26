@@ -1,13 +1,16 @@
 package com.princeniithompson.rapcha.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,60 +19,80 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
-import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
+import com.princeniithompson.rapcha.ui.components.RapchaTabTopBar
+import com.princeniithompson.rapcha.ui.expressive.AskFirstDialog
+import com.princeniithompson.rapcha.ui.expressive.Cookie12
+import com.princeniithompson.rapcha.ui.expressive.CookieFab
+import com.princeniithompson.rapcha.ui.expressive.CookieIcon
+import com.princeniithompson.rapcha.ui.expressive.LocalRapchaSnack
+import com.princeniithompson.rapcha.ui.expressive.LongCookie
+import com.princeniithompson.rapcha.ui.expressive.LongPhase
+import com.princeniithompson.rapcha.ui.expressive.PillStyle
+import com.princeniithompson.rapcha.ui.expressive.RapchaMotion
+import com.princeniithompson.rapcha.ui.expressive.RapchaPill
+import com.princeniithompson.rapcha.ui.expressive.RapchaSheet
+import com.princeniithompson.rapcha.ui.expressive.RapchaType
+import com.princeniithompson.rapcha.ui.expressive.SnackKind
+import com.princeniithompson.rapcha.ui.expressive.SquareCookie
+import com.princeniithompson.rapcha.ui.expressive.SwipeRow
+import com.princeniithompson.rapcha.ui.expressive.Tick
+import com.princeniithompson.rapcha.ui.expressive.connectedShape
+import com.princeniithompson.rapcha.ui.expressive.rapchaTones
+import com.princeniithompson.rapcha.ui.expressive.rememberLongAction
+import com.princeniithompson.rapcha.ui.expressive.rememberShortTap
+import com.princeniithompson.rapcha.ui.expressive.shakeOn
+import com.princeniithompson.rapcha.ui.expressive.shortTap
+import com.princeniithompson.rapcha.ui.expressive.tick
+import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Dictionary screen redesigned in Material 3 Expressive look (pictures D1-D10, D12).
+ * Supports search, swipe right to edit, swipe left to delete, 60-day cleanup, and first-word check.
+ */
 @Composable
 fun DictionaryScreen(
     onOpenMenu: () -> Unit,
@@ -79,11 +102,20 @@ fun DictionaryScreen(
     onOpenVoiceReview: (String?) -> Unit = {},
     drawerAlertCount: Int = 0
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val tones = rapchaTones()
+    val snack = LocalRapchaSnack.current
+    val view = androidx.compose.ui.platform.LocalView.current
+
     val vocabularyList by CustomVocabularyRepository.vocabulary.collectAsState()
     val pendingCandidates by CustomVocabularyRepository.pendingCandidates.collectAsState()
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val cleanupSuggestions by CustomVocabularyRepository.cleanupSuggestions.collectAsState()
 
-    var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
+    var searchTilt by remember { mutableStateOf(false) }
+
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var wordToAdd by rememberSaveable { mutableStateOf("") }
     var addError by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -91,12 +123,23 @@ fun DictionaryScreen(
     var editedWordValue by rememberSaveable { mutableStateOf("") }
     var editError by rememberSaveable { mutableStateOf<String?>(null) }
 
+    var askDeleteWord by rememberSaveable { mutableStateOf<String?>(null) }
+    val emptyBookAction = rememberLongAction()
+
+    LaunchedEffect(searchFocused) {
+        if (searchFocused) {
+            searchTilt = true
+            delay(180)
+            searchTilt = false
+        }
+    }
+
     LaunchedEffect(draftTerm) {
         val draft = draftTerm?.trim().orEmpty()
         if (draft.isNotEmpty()) {
             wordToAdd = draft
             addError = null
-            showAddDialog = true
+            showAddSheet = true
             onDraftConsumed()
         }
     }
@@ -109,10 +152,16 @@ fun DictionaryScreen(
         }
     }
 
+    val fabBottomPad by animateDpAsState(
+        targetValue = if (snack.message != null) 84.dp else 20.dp,
+        animationSpec = RapchaMotion.bounce(350),
+        label = "dict_fab_bottom"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(scheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
         Box(
@@ -120,395 +169,260 @@ fun DictionaryScreen(
                 .widthIn(max = AdaptiveContentMaxWidth)
                 .fillMaxSize()
         ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp)
-        ) {
-            // Top App Bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                HamburgerMenuButton(
+            Column(modifier = Modifier.fillMaxSize()) {
+                RapchaTabTopBar(
                     alertCount = drawerAlertCount,
-                    onClick = onOpenMenu,
-                    modifier = Modifier.align(Alignment.CenterStart)
+                    onOpenMenu = onOpenMenu
+                )
+
+                // Search Pill (D1, D2)
+                val searchBorderColor = if (searchFocused) scheme.primary else scheme.outlineVariant.copy(alpha = 0f)
+                val searchBorderWidth = if (searchFocused) 2.dp else 0.dp
+                val magTurn by animateFloatAsState(
+                    targetValue = if (searchTilt) -14f else 0f,
+                    animationSpec = RapchaMotion.bounce(380),
+                    label = "search_mag_turn"
                 )
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .heightIn(min = 54.dp)
+                        .background(scheme.surface, RoundedCornerShape(27.dp))
+                        .border(searchBorderWidth, searchBorderColor, RoundedCornerShape(27.dp))
+                        .padding(start = 16.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.align(Alignment.Center)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    androidx.compose.foundation.Image(
-                        painter = androidx.compose.ui.res.painterResource(id = com.princeniithompson.rapcha.R.drawable.ic_lifebuoy_ring),
-                        contentDescription = "Rapcha Logo",
-                        modifier = Modifier
-                            .size(34.dp)
-                            .padding(end = 8.dp)
-                    )
-                    Text(
-                        text = "Rapcha",
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Search Bar (Rounded outlined field)
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .testTag("dictionary_search_input"),
-                placeholder = {
-                    Text(
-                        text = "Search",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        fontSize = 15.sp
-                    )
-                },
-                leadingIcon = {
                     Icon(
-                        imageVector = Icons.Filled.Search,
+                        imageVector = Icons.Rounded.Search,
                         contentDescription = "Search",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        tint = if (searchFocused) scheme.primary else scheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer { rotationZ = magTurn }
                     )
-                },
-                trailingIcon = {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search",
+                                style = RapchaType.Body,
+                                color = scheme.onSurfaceVariant.copy(alpha = 0.72f)
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = RapchaType.Body.copy(color = scheme.onSurface),
+                            cursorBrush = SolidColor(scheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { searchFocused = it.isFocused }
+                                .testTag("dictionary_search_input")
+                        )
+                    }
                     if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
+                        val clearTap = rememberShortTap()
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .shortTap(clearTap, after = 40L, label = "Clear search") { searchQuery = "" }
+                                .semantics { contentDescription = "Clear search" },
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
-                                imageVector = Icons.Filled.Clear,
-                                contentDescription = "Clear search",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-                },
-                shape = RoundedCornerShape(16.dp),
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                )
-            )
+                }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Pending Voice-First Learning Suggestions Banner
-            val firstPending = pendingCandidates.firstOrNull()
-            if (firstPending != null && searchQuery.isBlank()) {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    ),
+                // Content List
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                        .testTag("dictionary_pending_candidate_card")
+                        .weight(1f),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 10.dp,
+                        bottom = 160.dp
+                    )
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                    ) {
-                        Text(
-                            text = firstPending.spokenPrompt,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            androidx.compose.material3.Button(
-                                onClick = { CustomVocabularyRepository.approveCandidate(firstPending.id) },
+                    // Pending Voice-First Learning Card (D8)
+                    val firstPending = pendingCandidates.firstOrNull()
+                    if (firstPending != null && searchQuery.isBlank()) {
+                        item(key = "dict_pending_${firstPending.id}") {
+                            PendingCandidateCard(
+                                prompt = firstPending.spokenPrompt,
+                                cardTag = "dictionary_pending_candidate_card",
+                                yesTag = "pending_candidate_yes",
+                                noTag = "pending_candidate_no",
+                                editTag = "pending_candidate_edit",
+                                onYes = {
+                                    CustomVocabularyRepository.approveCandidate(firstPending.id)
+                                    snack.show("Added")
+                                },
+                                onNo = { CustomVocabularyRepository.rejectCandidate(firstPending.id) },
+                                onEdit = { onOpenVoiceReview(firstPending.id) },
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("pending_candidate_yes")
-                            ) {
-                                Text("Yes", fontWeight = FontWeight.Bold)
-                            }
-                            androidx.compose.material3.OutlinedButton(
-                                onClick = { CustomVocabularyRepository.rejectCandidate(firstPending.id) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("pending_candidate_no")
-                            ) {
-                                Text("No", fontWeight = FontWeight.Bold)
-                            }
-                            androidx.compose.material3.FilledTonalButton(
-                                onClick = { onOpenVoiceReview(firstPending.id) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("pending_candidate_edit")
-                            ) {
-                                Text("Edit", fontWeight = FontWeight.Bold)
-                            }
+                                    .padding(bottom = 12.dp)
+                                    .animateItem()
+                            )
                         }
                     }
-                }
-            }
 
-            // Soft Limit Warning (> 100 terms)
-            if (vocabularyList.size > 100) {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = "Info",
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "You have ${vocabularyList.size} terms. For best recognition speed with Gemini Live, keeping under 100 terms is recommended.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                    }
-                }
-            }
-
-            // Clean-up Suggestions Section (Dedicated section right above word list)
-            val cleanupSuggestions by CustomVocabularyRepository.cleanupSuggestions.collectAsState()
-            val context = androidx.compose.ui.platform.LocalContext.current
-
-            AnimatedVisibility(
-                visible = cleanupSuggestions.isNotEmpty() && searchQuery.isBlank(),
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp)
-                        .testTag("dictionary_cleanup_section"),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.DeleteSweep,
-                                    contentDescription = "Clean-up Suggestions",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Clean-up Suggestions (${cleanupSuggestions.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "You haven’t used these terms in 60+ days. Remove them to keep your list lean?",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        cleanupSuggestions.forEach { suggestion ->
-                            Card(
+                    // Over 100 words soft warning (D8)
+                    if (vocabularyList.size > 100 && searchQuery.isBlank()) {
+                        item(key = "dict_over_100_warning") {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surface
-                                )
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp)
-                                ) {
-                                    Text(
-                                        text = "You haven’t used ‘${suggestion.term}’ in a while. Remove it to free space?",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = tones.warn,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "${vocabularyList.size} words. Under 100 is faster.",
+                                    style = RapchaType.Soft,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    }
+
+                    // 60-day cleanup suggestions (D8)
+                    if (cleanupSuggestions.isNotEmpty() && searchQuery.isBlank()) {
+                        item(key = "dict_cleanup_header") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 16.dp)
+                                    .testTag("dictionary_cleanup_section"),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "Not used for 60 days",
+                                    style = RapchaType.Small,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+                                )
+                                cleanupSuggestions.forEachIndexed { idx, suggestion ->
+                                    CleanupSuggestionRow(
+                                        term = suggestion.term,
+                                        index = idx,
+                                        count = cleanupSuggestions.size,
+                                        onKeep = {
+                                            CustomVocabularyRepository.keepTerm(suggestion.term)
+                                            snack.show("Kept")
+                                        },
+                                        onRemove = {
+                                            CustomVocabularyRepository.deleteTerm(suggestion.term)
+                                            snack.show("Removed", Icons.Rounded.DeleteOutline, SnackKind.Removed)
+                                        }
                                     )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        androidx.compose.material3.OutlinedButton(
-                                            onClick = {
-                                                CustomVocabularyRepository.keepTerm(suggestion.term)
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    "Kept '${suggestion.term}' in dictionary",
-                                                    android.widget.Toast.LENGTH_SHORT
-                                                ).show()
-                                            },
-                                            modifier = Modifier
-                                                .height(38.dp)
-                                                .testTag("cleanup_keep_${suggestion.term}"),
-                                            shape = RoundedCornerShape(12.dp)
-                                        ) {
-                                            Text(
-                                                text = "Keep",
-                                                style = MaterialTheme.typography.labelLarge
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        androidx.compose.material3.Button(
-                                            onClick = {
-                                                CustomVocabularyRepository.deleteTerm(suggestion.term)
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    "Removed '${suggestion.term}' from dictionary",
-                                                    android.widget.Toast.LENGTH_SHORT
-                                                ).show()
-                                            },
-                                            modifier = Modifier
-                                                .height(38.dp)
-                                                .testTag("cleanup_remove_${suggestion.term}"),
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                            )
-                                        ) {
-                                            Text(
-                                                text = "Remove",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            // Word List Card Container (White grouped card with rounded corners)
-            if (filteredList.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(32.dp)
-                    ) {
-                        Text(
-                            text = if (searchQuery.isNotBlank()) "No words matching \"$searchQuery\"" else "No words in your dictionary yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Tap the + button below to add custom names, specialized terms, or email addresses.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                    }
-                }
-            } else {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize()
-                    ) {
+                    // Empty States (D2 No Match, D9/D10 Empty) or Word List (D1)
+                    if (filteredList.isEmpty()) {
+                        item(key = "dict_empty_state") {
+                            if (searchQuery.isNotBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 32.dp, vertical = 64.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    CookieIcon(
+                                        icon = Icons.Rounded.Search,
+                                        size = 72.dp,
+                                        iconSize = 30.dp,
+                                        shape = Cookie12,
+                                        container = scheme.surfaceContainerHigh,
+                                        content = scheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Text(
+                                        text = "No match",
+                                        style = RapchaType.CardTitle,
+                                        color = scheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 32.dp, vertical = 72.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    LongCookie(
+                                        action = emptyBookAction,
+                                        icon = Icons.Rounded.MenuBook,
+                                        size = 124.dp,
+                                        iconSize = 52.dp,
+                                        shape = Cookie12,
+                                        container = scheme.surfaceContainerHigh,
+                                        content = scheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.height(20.dp))
+                                    Text(
+                                        text = "Your words",
+                                        style = RapchaType.CardTitle,
+                                        color = scheme.onBackground,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Add names and words. Gemini will spell them right.",
+                                        style = RapchaType.Soft,
+                                        color = scheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                         itemsIndexed(
                             items = filteredList,
                             key = { _, item -> item }
                         ) { index, term ->
-                            Row(
+                            SwipeRow(
+                                shape = connectedShape(index, filteredList.size, big = 22.dp, small = 6.dp),
+                                editIcon = Icons.Rounded.Edit,
+                                onEdit = {
+                                    editingWord = term
+                                    editedWordValue = term
+                                    editError = null
+                                },
+                                onDelete = { askDeleteWord = term },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        editingWord = term
-                                        editedWordValue = term
-                                        editError = null
-                                    }
-                                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                                    .padding(bottom = if (index < filteredList.lastIndex) 3.dp else 0.dp)
+                                    .animateItem()
+                            ) { tilt ->
+                                WordLeadingCookie(term = term, tilt = tilt)
                                 Text(
                                     text = term,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = RapchaType.Row,
+                                    color = scheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
-                                )
-                            }
-
-                            if (index < filteredList.size - 1) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                    thickness = 0.8.dp,
-                                    modifier = Modifier.padding(horizontal = 16.dp)
                                 )
                             }
                         }
@@ -516,207 +430,442 @@ fun DictionaryScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(80.dp)) // Headroom for FAB and Bottom Bar
-        }
-
-        // Floating Action Button (+) on Bottom Right
-        FloatingActionButton(
-            onClick = {
-                wordToAdd = ""
-                addError = null
-                showAddDialog = true
-            },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 24.dp, bottom = 24.dp)
-                .size(60.dp)
-                .testTag("add_word_fab"),
-            shape = CircleShape,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            elevation = FloatingActionButtonDefaults.elevation(
-                defaultElevation = 8.dp,
-                pressedElevation = 12.dp
-            )
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Add,
+            // Round + FAB (D1)
+            CookieFab(
                 contentDescription = "Add word",
-                modifier = Modifier.size(28.dp)
+                onClick = {
+                    wordToAdd = ""
+                    addError = null
+                    showAddSheet = true
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 18.dp, bottom = fabBottomPad)
+                    .testTag("add_word_fab")
             )
-        }
         }
     }
 
-    // Add Word Dialog
-    if (showAddDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = {
-                Text(
-                    text = "Add word",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column {
-                    TextField(
-                        value = wordToAdd,
-                        onValueChange = {
-                            wordToAdd = it
-                            addError = null
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("add_word_text_field"),
-                        placeholder = { Text("e.g. GG api, Prince Nii, Kubernetes") },
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedIndicatorColor = MaterialTheme.colorScheme.primary,
-                            unfocusedIndicatorColor = MaterialTheme.colorScheme.outlineVariant
-                        )
-                    )
-                    if (addError != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = addError ?: "",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+    // Add Word Sheet (D5)
+    if (showAddSheet) {
+        val saveAction = rememberLongAction()
+        var wrongCount by remember { mutableIntStateOf(0) }
+        val wasEmpty = vocabularyList.isEmpty()
+
+        val closeRef = remember { arrayOfNulls<((() -> Unit) -> Unit)>(1) }
+        val submitAdd: () -> Unit = {
+            val trimmed = wordToAdd.trim()
+            val closeFn = closeRef[0] ?: { after -> showAddSheet = false; after() }
+            when {
+                trimmed.isEmpty() -> {
+                    addError = "Type a word first"
+                    wrongCount++
+                    view.tick(Tick.Stop)
+                }
+                vocabularyList.any { it.equals(trimmed, ignoreCase = true) } -> {
+                    addError = "This word is already here"
+                    wrongCount++
+                    view.tick(Tick.Stop)
+                }
+                wasEmpty -> {
+                    closeFn {
+                        emptyBookAction.play(success = true) {
+                            val added = CustomVocabularyRepository.addTerm(trimmed)
+                            emptyBookAction.reset()
+                            if (added) snack.show("Added")
+                        }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val trimmed = wordToAdd.trim()
-                        if (trimmed.isBlank()) {
-                            addError = "Please enter a word or phrase"
-                            return@TextButton
+                else -> {
+                    val added = CustomVocabularyRepository.addTerm(trimmed)
+                    if (added) {
+                        saveAction.play(success = true) {
+                            closeFn { snack.show("Added") }
                         }
-                        val success = CustomVocabularyRepository.addTerm(trimmed)
-                        if (success) {
-                            showAddDialog = false
-                        } else {
-                            addError = "Word already exists in dictionary"
-                        }
-                    },
+                    } else {
+                        addError = "This word is already here"
+                        wrongCount++
+                        view.tick(Tick.Stop)
+                    }
+                }
+            }
+        }
+
+        RapchaSheet(
+            onDismiss = { showAddSheet = false },
+            locked = saveAction.phase != LongPhase.Rest,
+            actions = { close ->
+                closeRef[0] = close
+                RapchaPill(
+                    text = "Cancel",
+                    style = PillStyle.Soft,
+                    enabled = saveAction.phase == LongPhase.Rest,
+                    onClick = { close {} }
+                )
+                RapchaPill(
+                    text = "Add",
+                    icon = Icons.Rounded.Check,
+                    style = PillStyle.Main,
+                    after = 0L,
+                    enabled = saveAction.phase == LongPhase.Rest,
+                    onClick = submitAdd,
                     modifier = Modifier.testTag("add_word_confirm_button")
+                )
+            }
+        ) { close ->
+            closeRef[0] = close
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                LongCookie(
+                    action = saveAction,
+                    icon = Icons.Rounded.MenuBook,
+                    size = 52.dp,
+                    iconSize = 26.dp,
+                    shape = SquareCookie,
+                    modifier = Modifier.shakeOn(wrongCount)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Add a word",
+                        style = RapchaType.SheetTitle,
+                        color = scheme.onSurface
+                    )
+                    Text(
+                        text = "Gemini will always spell it this way",
+                        style = RapchaType.Soft,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            WordInputField(
+                value = wordToAdd,
+                onValueChange = {
+                    wordToAdd = it
+                    addError = null
+                },
+                placeholder = "Like a name: Kwame Mensah",
+                hasError = addError != null,
+                onDone = submitAdd,
+                modifier = Modifier.testTag("add_word_text_field")
+            )
+
+            AnimatedVisibility(visible = addError != null, enter = fadeIn(), exit = fadeOut()) {
+                Row(
+                    modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = scheme.error,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
-                        text = "Add",
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        text = addError.orEmpty(),
+                        style = RapchaType.Small,
+                        color = scheme.error
                     )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) {
+            }
+        }
+    }
+
+    // Edit Word Sheet (D6)
+    editingWord?.let { targetWord ->
+        val saveAction = rememberLongAction()
+        var wrongCount by remember { mutableIntStateOf(0) }
+
+        val closeEditRef = remember { arrayOfNulls<((() -> Unit) -> Unit)>(1) }
+        val submitEdit: () -> Unit = {
+            val trimmed = editedWordValue.trim()
+            val closeFn = closeEditRef[0] ?: { after -> editingWord = null; after() }
+            when {
+                trimmed.isEmpty() -> {
+                    editError = "Type a word first"
+                    wrongCount++
+                    view.tick(Tick.Stop)
+                }
+                else -> {
+                    val success = CustomVocabularyRepository.editTerm(targetWord, trimmed)
+                    if (success) {
+                        saveAction.play(success = true) {
+                            closeFn { snack.show("Saved") }
+                        }
+                    } else {
+                        editError = "This word is already here"
+                        wrongCount++
+                        view.tick(Tick.Stop)
+                    }
+                }
+            }
+        }
+
+        RapchaSheet(
+            onDismiss = { editingWord = null },
+            locked = saveAction.phase != LongPhase.Rest,
+            actions = { close ->
+                closeEditRef[0] = close
+                RapchaPill(
+                    text = "Delete",
+                    icon = Icons.Rounded.DeleteOutline,
+                    style = PillStyle.SoftDanger,
+                    enabled = saveAction.phase == LongPhase.Rest,
+                    onClick = { close { askDeleteWord = targetWord } }
+                )
+                RapchaPill(
+                    text = "Save",
+                    icon = Icons.Rounded.Check,
+                    style = PillStyle.Main,
+                    after = 0L,
+                    enabled = saveAction.phase == LongPhase.Rest,
+                    onClick = submitEdit
+                )
+            }
+        ) { close ->
+            closeEditRef[0] = close
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                LongCookie(
+                    action = saveAction,
+                    icon = Icons.Rounded.Edit,
+                    size = 52.dp,
+                    iconSize = 26.dp,
+                    shape = SquareCookie,
+                    modifier = Modifier.shakeOn(wrongCount)
+                )
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Cancel",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "Edit word",
+                        style = RapchaType.SheetTitle,
+                        color = scheme.onSurface
+                    )
+                    Text(
+                        text = "Gemini will always spell it this way",
+                        style = RapchaType.Soft,
+                        color = scheme.onSurfaceVariant
                     )
                 }
-            },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surface
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            WordInputField(
+                value = editedWordValue,
+                onValueChange = {
+                    editedWordValue = it
+                    editError = null
+                },
+                placeholder = targetWord,
+                hasError = editError != null,
+                onDone = submitEdit,
+                modifier = Modifier.testTag("edit_word_text_field")
+            )
+
+            AnimatedVisibility(visible = editError != null, enter = fadeIn(), exit = fadeOut()) {
+                Row(
+                    modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = scheme.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = editError.orEmpty(),
+                        style = RapchaType.Small,
+                        color = scheme.error
+                    )
+                }
+            }
+        }
+    }
+
+    // Delete Confirmation Dialog (D7)
+    askDeleteWord?.let { targetWord ->
+        AskFirstDialog(
+            title = "Delete word?",
+            line = targetWord,
+            yes = "Delete",
+            onNo = { askDeleteWord = null },
+            onYes = {
+                askDeleteWord = null
+                CustomVocabularyRepository.deleteTerm(targetWord)
+                snack.show("Deleted", Icons.Rounded.DeleteOutline, SnackKind.Removed)
+            }
         )
     }
+}
 
-    // Edit / Delete Word Dialog
-    if (editingWord != null) {
-        val targetWord = editingWord!!
-        AlertDialog(
-            onDismissRequest = { editingWord = null },
-            title = {
+@Composable
+private fun WordLeadingCookie(term: String, tilt: Boolean) {
+    val scheme = MaterialTheme.colorScheme
+    val isEmail = term.contains("@")
+    val letter = term.firstOrNull()?.uppercase() ?: "?"
+    if (isEmail) {
+        CookieIcon(
+            icon = Icons.Rounded.MailOutline,
+            size = 38.dp,
+            iconSize = 20.dp,
+            container = scheme.surfaceContainerHigh,
+            content = scheme.primary,
+            tilt = tilt
+        )
+    } else {
+        CookieIcon(
+            icon = null,
+            size = 38.dp,
+            container = scheme.surfaceContainerHigh,
+            content = scheme.primary,
+            tilt = tilt,
+            glyph = {
                 Text(
-                    text = "Edit word",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                    text = letter,
+                    style = RapchaType.Row,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.primary
                 )
-            },
-            text = {
-                Column {
-                    TextField(
-                        value = editedWordValue,
-                        onValueChange = {
-                            editedWordValue = it
-                            editError = null
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("edit_word_text_field"),
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedIndicatorColor = MaterialTheme.colorScheme.primary,
-                            unfocusedIndicatorColor = MaterialTheme.colorScheme.outlineVariant
-                        )
-                    )
-                    if (editError != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = editError ?: "",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            CustomVocabularyRepository.deleteTerm(targetWord)
-                            editingWord = null
-                        }
-                    ) {
-                        Text(
-                            text = "Delete",
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+            }
+        )
+    }
+}
 
-                    Spacer(modifier = Modifier.width(8.dp))
+@Composable
+private fun CleanupSuggestionRow(
+    term: String,
+    index: Int,
+    count: Int,
+    onKeep: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val tones = rapchaTones()
+    val keepTap = rememberShortTap()
+    val removeAction = rememberLongAction()
+    val removeTap = rememberShortTap()
+    val shape = connectedShape(index, count, big = 22.dp, small = 6.dp)
 
-                    TextButton(
-                        onClick = {
-                            val trimmed = editedWordValue.trim()
-                            if (trimmed.isBlank()) {
-                                editError = "Word cannot be blank"
-                                return@TextButton
-                            }
-                            val success = CustomVocabularyRepository.editTerm(targetWord, trimmed)
-                            if (success) {
-                                editingWord = null
-                            } else {
-                                editError = "Could not update word"
-                            }
-                        }
-                    ) {
-                        Text(
-                            text = "Save",
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .background(scheme.surface, shape)
+            .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        WordLeadingCookie(term = term, tilt = false)
+        Text(
+            text = term,
+            style = RapchaType.Row,
+            color = scheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .shortTap(keepTap, after = 120L, label = "Keep $term", onClick = onKeep)
+                .semantics { contentDescription = "Keep $term" }
+                .testTag("cleanup_keep_$term"),
+            contentAlignment = Alignment.Center
+        ) {
+            CookieIcon(
+                icon = Icons.Rounded.Check,
+                size = 38.dp,
+                iconSize = 19.dp,
+                container = tones.goodBox,
+                content = tones.good,
+                tilt = keepTap.down
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .shortTap(
+                    tap = removeTap,
+                    after = 0L,
+                    enabled = removeAction.phase == LongPhase.Rest,
+                    label = "Remove $term"
+                ) {
+                    removeAction.play(success = false) {
+                        onRemove()
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingWord = null }) {
-                    Text(
-                        text = "Cancel",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surface
+                .semantics { contentDescription = "Remove $term" }
+                .testTag("cleanup_remove_$term"),
+            contentAlignment = Alignment.Center
+        ) {
+            LongCookie(
+                action = removeAction,
+                icon = Icons.Rounded.DeleteOutline,
+                size = 38.dp,
+                iconSize = 19.dp,
+                shape = SquareCookie,
+                container = scheme.errorContainer,
+                content = scheme.error
+            )
+        }
+    }
+}
+
+@Composable
+private fun WordInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    hasError: Boolean,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val tones = rapchaTones()
+    var focused by remember { mutableStateOf(false) }
+    val borderColor = when {
+        hasError -> scheme.error
+        focused -> scheme.primary
+        else -> scheme.outlineVariant.copy(alpha = 0f)
+    }
+    val borderWidth = if (hasError || focused) 2.dp else 0.dp
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .background(tones.field, RoundedCornerShape(18.dp))
+            .border(borderWidth, borderColor, RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                style = RapchaType.Body,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.7f)
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = RapchaType.Body.copy(color = scheme.onSurface),
+            cursorBrush = SolidColor(scheme.primary),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
+            modifier = modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused }
         )
     }
 }

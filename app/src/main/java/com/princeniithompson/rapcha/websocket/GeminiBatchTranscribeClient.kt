@@ -128,7 +128,8 @@ object GeminiBatchTranscribeClient {
         audioBytes: ByteArray,
         mimeType: String,
         smartMode: Boolean,
-        customVocabulary: List<String>
+        customVocabulary: List<String>,
+        languageCodes: List<String> = emptyList()
     ): String {
         val base64Audio = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
         val trimmedVocab = customVocabulary
@@ -138,9 +139,20 @@ object GeminiBatchTranscribeClient {
             .distinct()
             .take(CustomVocabularyRepository.MAX_GEMINI_ACTIVE_VOCAB_TERMS)
             .toList()
+        val cleanLangCodes = languageCodes
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
 
         val transcriptionConfig = JSONObject().apply {
             put("mode", if (smartMode) "SMART" else "VERBATIM")
+            if (cleanLangCodes.isNotEmpty()) {
+                val langArr = JSONArray()
+                cleanLangCodes.forEach { langArr.put(it) }
+                put("language_codes", langArr)
+            }
             if (trimmedVocab.isNotEmpty()) {
                 val arr = JSONArray()
                 trimmedVocab.forEach { arr.put(it) }
@@ -220,14 +232,16 @@ object GeminiBatchTranscribeClient {
         audioBytes: ByteArray,
         mimeType: String,
         smartMode: Boolean,
-        customVocabulary: List<String>
+        customVocabulary: List<String>,
+        languageCodes: List<String> = emptyList()
     ): String? {
         return transcribeDetailed(
             apiKey = apiKey,
             audioBytes = audioBytes,
             mimeType = mimeType,
             smartMode = smartMode,
-            customVocabulary = customVocabulary
+            customVocabulary = customVocabulary,
+            languageCodes = languageCodes
         ).text
     }
 
@@ -240,7 +254,8 @@ object GeminiBatchTranscribeClient {
         audioBytes: ByteArray,
         mimeType: String,
         smartMode: Boolean,
-        customVocabulary: List<String>
+        customVocabulary: List<String>,
+        languageCodes: List<String> = emptyList()
     ): BatchTranscribeResult {
         val key = apiKey.trim()
         if (ApiConfig.isPlaceholder(key) || audioBytes.isEmpty()) {
@@ -252,7 +267,8 @@ object GeminiBatchTranscribeClient {
             audioBytes = audioBytes,
             mimeType = mimeType,
             smartMode = smartMode,
-            customVocabulary = customVocabulary
+            customVocabulary = customVocabulary,
+            languageCodes = languageCodes
         )
 
         return withContext(Dispatchers.IO) {

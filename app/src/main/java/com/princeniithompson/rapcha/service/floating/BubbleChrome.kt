@@ -36,11 +36,11 @@ enum class BubbleChromeStyle {
 
 /**
  * Home top carousel: page 0 is the Words bubble, page 1 the Mini pill, page 2 Pixel Glow,
- * then the stats pages. Auto-advances after 19 s idle. Moving the carousel never changes
+ * then the stats pages. Auto-advances after 9.5 s idle. Moving the carousel never changes
  * the saved bubble; only an explicit tap on a bubble card does.
  */
 object HomeCarouselPolicy {
-    const val IDLE_PAGE_MS = 19_000L
+    const val IDLE_PAGE_MS = 9_500L
     const val PAGE_WORDS_BUBBLE = 0
     const val PAGE_MINI_BUBBLE = 1
     const val PAGE_PIXEL_GLOW_BUBBLE = 2

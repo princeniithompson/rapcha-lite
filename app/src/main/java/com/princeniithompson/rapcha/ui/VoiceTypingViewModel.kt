@@ -200,8 +200,13 @@ class VoiceTypingViewModel(application: Application) : AndroidViewModel(applicat
             _customApiKey.value = trimmed
             prefs.edit().putString(KEY_CUSTOM_API_KEY, trimmed).apply()
             viewModelScope.launch {
-                com.princeniithompson.rapcha.core.ApiKeyVault.syncManualKey(getApplication(), trimmed)
-                com.princeniithompson.rapcha.core.ApiKeyVault.verifyApiKeyWithGemini(getApplication(), trimmed)
+                _isVerifyingApiKey.value = true
+                try {
+                    com.princeniithompson.rapcha.core.ApiKeyVault.syncManualKey(getApplication(), trimmed)
+                    com.princeniithompson.rapcha.core.ApiKeyVault.verifyApiKeyWithGemini(getApplication(), trimmed)
+                } finally {
+                    _isVerifyingApiKey.value = false
+                }
             }
         }
     }

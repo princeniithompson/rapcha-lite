@@ -214,4 +214,58 @@ class OnboardingWebViewBridgeTest {
 
         assertEquals(null, interceptOnboardingAssetRequest(context, externalUri))
     }
+
+    @Test
+    fun `buildOnboardingUrl includes theme colors without hash insets and step and is accepted`() {
+        val payload = hexScheme(Color(0xFF00895B), isDark = true)
+        val url = buildOnboardingUrl(payload, topDp = 32, bottomDp = 24, step = 1)
+        val uri = android.net.Uri.parse(url)
+
+        assertTrue("Expected isOnboardingAssetUri to accept $url", isOnboardingAssetUri(uri))
+        assertEquals(payload.theme, uri.getQueryParameter("theme"))
+        assertEquals("32", uri.getQueryParameter("top"))
+        assertEquals("24", uri.getQueryParameter("bottom"))
+        assertEquals("1", uri.getQueryParameter("step"))
+
+        val expectedColors = mapOf(
+            "background" to payload.background,
+            "surface" to payload.surface,
+            "surfaceLow" to payload.surfaceLow,
+            "surfaceHigh" to payload.surfaceHigh,
+            "onSurface" to payload.onSurface,
+            "onSurfaceVariant" to payload.onSurfaceVariant,
+            "primary" to payload.primary,
+            "onPrimary" to payload.onPrimary,
+            "primaryContainer" to payload.primaryContainer,
+            "onPrimaryContainer" to payload.onPrimaryContainer
+        )
+        expectedColors.forEach { (key, hexWithHash) ->
+            val value = uri.getQueryParameter(key)
+            assertEquals("Color $key mismatch", hexWithHash.removePrefix("#"), value)
+            assertTrue("Color $key must not contain #", value?.contains("#") == false)
+        }
+    }
+
+    @Test
+    fun `asset interceptor serves onboarding html when url has extra query values`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val payload = hexScheme(Color(0xFF00895B), isDark = false)
+        val uriWithQuery = android.net.Uri.parse(
+            buildOnboardingUrl(payload, topDp = 28, bottomDp = 16, step = 0)
+        )
+
+        val response = interceptOnboardingAssetRequest(context, uriWithQuery)
+        assertEquals("text/html", response?.mimeType)
+        assertEquals(200, response?.statusCode)
+        val body = response?.data?.bufferedReader()?.use { it.readText() }.orEmpty()
+        assertTrue(body.contains("window.RapchaBridge"))
+    }
+
+    @Test
+    fun `onboarding html embeds base64 webp poster image`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val html = context.assets.open("onboarding/rapcha_onboarding.html").bufferedReader().use { it.readText() }
+        assertTrue(html.contains("<img id=\"poster\" src=\"data:image/webp;base64,"))
+    }
 }
+

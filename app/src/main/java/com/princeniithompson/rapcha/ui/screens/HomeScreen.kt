@@ -1,19 +1,16 @@
 package com.princeniithompson.rapcha.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,37 +28,35 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyOff
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,58 +64,77 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.runtime.collectAsState
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.DictationStats
 import com.princeniithompson.rapcha.data.RecentDictations
 import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
+import com.princeniithompson.rapcha.service.floating.DevicePerformanceTier
 import com.princeniithompson.rapcha.service.floating.FailedDictationRetryManager
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.HomeCarouselPolicy
 import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import com.princeniithompson.rapcha.ui.components.FloatingDictationPopup
-import com.princeniithompson.rapcha.ui.components.HamburgerMenuButton
+import com.princeniithompson.rapcha.ui.components.RapchaIcons
+import com.princeniithompson.rapcha.ui.components.RapchaTabTopBar
 import com.princeniithompson.rapcha.ui.components.overlay.CompactRecordingBar
 import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowOverlayPill
 import com.princeniithompson.rapcha.ui.components.overlay.rememberDynamicAuroraPalette
+import com.princeniithompson.rapcha.ui.expressive.AskFirstDialog
+import com.princeniithompson.rapcha.ui.expressive.Cookie12Soft
+import com.princeniithompson.rapcha.ui.expressive.CookieIcon
+import com.princeniithompson.rapcha.ui.expressive.FitButtons
+import com.princeniithompson.rapcha.ui.expressive.FitPreview
+import com.princeniithompson.rapcha.ui.expressive.FixPill
+import com.princeniithompson.rapcha.ui.expressive.HomeCards
+import com.princeniithompson.rapcha.ui.expressive.LocalRapchaSnack
+import com.princeniithompson.rapcha.ui.expressive.LongCookie
+import com.princeniithompson.rapcha.ui.expressive.LongPhase
+import com.princeniithompson.rapcha.ui.expressive.PillStyle
+import com.princeniithompson.rapcha.ui.expressive.RapchaMotion
+import com.princeniithompson.rapcha.ui.expressive.RapchaPill
+import com.princeniithompson.rapcha.ui.expressive.RapchaRow
+import com.princeniithompson.rapcha.ui.expressive.RapchaType
+import com.princeniithompson.rapcha.ui.expressive.SnackKind
+import com.princeniithompson.rapcha.ui.expressive.SpeedCard
+import com.princeniithompson.rapcha.ui.expressive.SquareCookie
+import com.princeniithompson.rapcha.ui.expressive.WordsCard
+import com.princeniithompson.rapcha.ui.expressive.popIn
+import com.princeniithompson.rapcha.ui.expressive.rapchaTones
+import com.princeniithompson.rapcha.ui.expressive.rememberHomeCardsState
+import com.princeniithompson.rapcha.ui.expressive.rememberLongAction
+import com.princeniithompson.rapcha.ui.expressive.rememberShortTap
+import com.princeniithompson.rapcha.ui.expressive.shakeOn
+import com.princeniithompson.rapcha.ui.expressive.shortTap
+import com.princeniithompson.rapcha.ui.expressive.tick
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * v26 Home: the v24 layout again.
- * - Sticky header (menu, lifebuoy logo, "Rapcha"; no Lite badge).
- * - The Keep Awake warning card when protection needs attention.
- * - The top auto-scrolling carousel. Page 1 is the original Words bubble, page 2 the Mini
- *   pill, both rendered with the real live bubble composables; then Words spoken and WPM
- *   (the "apps you're flowing in" stat is gone with app detection).
- *   Tap a bubble, or its "Use this bubble" button, to make it the active floating bubble.
- *   Swiping and the 19 s idle auto-scroll never change the choice.
- * - The v24 day-grouped list of what you dictated, kept in memory only for this session.
+ * Home screen redesigned in Material 3 Expressive look (pictures H1-H11).
+ * Same order and actions: alerts, swipe cards, dots, new word card, day title, history.
  */
 @Composable
 fun HomeScreen(
@@ -142,446 +156,410 @@ fun HomeScreen(
     drawerAlertCount: Int = 0
 ) {
     val context = LocalContext.current
+    val snack = LocalRapchaSnack.current
+    val scheme = MaterialTheme.colorScheme
+    val tones = rapchaTones()
     val coroutineScope = rememberCoroutineScope()
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val groupedHistory = remember(recentItems) { recentItems.groupBy { it.dateHeader() } }
     val pendingCandidates by CustomVocabularyRepository.pendingCandidates.collectAsState()
     val pendingRetry by FailedDictationRetryManager.pendingRetry.collectAsState()
     val isRetryingDictation by FailedDictationRetryManager.isRetrying.collectAsState()
+
+    var retrySuccessSnapshot by remember {
+        mutableStateOf<FailedDictationRetryManager.PendingRetryDictation?>(null)
+    }
+    var retryWrong by remember { mutableIntStateOf(0) }
+    val retryDone = rememberLongAction()
+
+    var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val pendingDeleteItem = remember(pendingDeleteId, recentItems) {
+        pendingDeleteId?.let { id -> recentItems.firstOrNull { it.id == id } }
+    }
 
     LaunchedEffect(Unit) {
         FailedDictationRetryManager.init(context)
     }
 
     val listState = rememberLazyListState()
+    val displayRetryClip = pendingRetry ?: retrySuccessSnapshot
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(scheme.background)
             .testTag("home_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
-    Column(
-        modifier = Modifier
-            .widthIn(max = AdaptiveContentMaxWidth)
-            .fillMaxSize()
-    ) {
-        // Fixed Sticky Top Header Bar
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .background(MaterialTheme.colorScheme.background)
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            HamburgerMenuButton(
-                alertCount = drawerAlertCount,
-                onClick = onOpenMenu,
-                modifier = Modifier.align(Alignment.CenterStart)
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.align(Alignment.Center)
-            ) {
-                androidx.compose.foundation.Image(
-                    painter = androidx.compose.ui.res.painterResource(id = com.princeniithompson.rapcha.R.drawable.ic_lifebuoy_ring),
-                    contentDescription = "Rapcha Logo",
-                    modifier = Modifier
-                        .size(34.dp)
-                        .padding(end = 8.dp)
-                )
-                Text(
-                    text = "Rapcha",
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
+                .widthIn(max = AdaptiveContentMaxWidth)
                 .fillMaxSize()
-                .testTag("home_list"),
-            contentPadding = PaddingValues(bottom = 90.dp)
         ) {
-            if (apiKeyMissingOrInvalid) {
-                item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .minimumInteractiveComponentSize()
-                            .clickable(onClick = onConnectApiKey)
-                            .testTag("home_api_key_banner"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = Color(0xFFDC2626).copy(alpha = 0.12f)
-                        ),
-                        border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.40f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.WarningAmber,
-                                contentDescription = "Voice key setup needed",
-                                tint = Color(0xFFDC2626),
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isProvisioningKey) {
-                                        "Checking key"
-                                    } else {
-                                        "API key needed"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = onConnectApiKey,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("home_api_key_cta")
-                            ) {
-                                Text(
-                                    text = if (isProvisioningKey) "Working" else "Set up",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
-                    }
+            RapchaTabTopBar(
+                alertCount = drawerAlertCount,
+                onOpenMenu = onOpenMenu
+            )
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("home_list"),
+                contentPadding = PaddingValues(bottom = 96.dp)
+            ) {
+                val alertKinds = buildList {
+                    if (apiKeyMissingOrInvalid) add("api_key")
+                    if (keepAwakeNeedsFix) add("keep_awake")
+                    if (displayRetryClip != null) add("retry")
                 }
-            }
 
-            if (keepAwakeNeedsFix) {
-                item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .minimumInteractiveComponentSize()
-                            .clickable(onClick = onOpenKeepAwake)
-                            .testTag("home_keep_awake_banner"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = Color(0xFFDC2626).copy(alpha = 0.10f)
-                        ),
-                        border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.35f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.WarningAmber,
-                                contentDescription = "Keep Rapcha Awake warning",
-                                tint = Color(0xFFDC2626),
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Bubble protection needs attention",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Tap to fix battery, permission, or service settings",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = onOpenKeepAwake,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("home_keep_awake_cta")
-                            ) {
-                                Text("Keep Awake", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
-            }
-
-            pendingRetry?.let { failedClip ->
-                item(key = "home_retry_dictation_card") {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .testTag("home_retry_dictation_card"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                        ),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.error.copy(alpha = 0.30f)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudOff,
-                                    contentDescription = "Failed dictation",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Failed dictation",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${failedClip.audioSec}s",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    if (!isRetryingDictation) {
-                                        coroutineScope.launch {
-                                            FailedDictationRetryManager.retryPending(
-                                                context = context,
-                                                triggerSource = "home",
-                                                showToast = true
-                                            )
-                                        }
-                                    }
-                                },
-                                enabled = !isRetryingDictation,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("home_retry_dictation_button")
-                            ) {
-                                if (isRetryingDictation) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = "Retry failed dictation",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Retry",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Top carousel: two bubble pages, then the stats pages
-            item {
-                TopCarouselSection(
-                    activeChrome = activeChrome,
-                    onChooseChrome = onChooseChrome,
-                    totals = totals,
-                    isDark = isDark,
-                    autoScroll = autoScroll,
-                    initialPage = initialPage
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-            }
-
-            // Pending Voice-First Learning Card (shown right above Today when a new word/shortcut is detected)
-            val firstPending = pendingCandidates.firstOrNull()
-            if (firstPending != null) {
-                item(key = "pending_vocab_${firstPending.id}") {
-                    Card(
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 6.dp)
-                            .testTag("home_pending_candidate_card")
-                    ) {
+                if (alertKinds.isNotEmpty()) {
+                    item(key = "home_alerts_group") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp)
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Text(
-                                text = firstPending.spokenPrompt,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                androidx.compose.material3.Button(
-                                    onClick = {
-                                        CustomVocabularyRepository.approveCandidate(firstPending.id)
-                                        FloatingNotificationManager.cancelVocabularyNotification(context)
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("home_pending_candidate_yes")
-                                ) {
-                                    Text("Yes", fontWeight = FontWeight.Bold)
-                                }
-                                androidx.compose.material3.OutlinedButton(
-                                    onClick = {
-                                        CustomVocabularyRepository.rejectCandidate(firstPending.id)
-                                        FloatingNotificationManager.cancelVocabularyNotification(context)
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("home_pending_candidate_no")
-                                ) {
-                                    Text("No", fontWeight = FontWeight.Bold)
-                                }
-                                FilledTonalButton(
-                                    onClick = { onOpenVoiceReview(firstPending.id) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("home_pending_candidate_edit")
-                                ) {
-                                    Text("Edit", fontWeight = FontWeight.Bold)
+                            alertKinds.forEachIndexed { idx, kind ->
+                                when (kind) {
+                                    "api_key" -> {
+                                        RapchaRow(
+                                            icon = Icons.Rounded.Key,
+                                            title = if (isProvisioningKey) "Checking key" else "API key needed",
+                                            index = idx,
+                                            count = alertKinds.size,
+                                            cookie = tones.warnBox,
+                                            cookieInk = tones.warn,
+                                            onClick = onConnectApiKey,
+                                            modifier = Modifier.testTag("home_api_key_banner"),
+                                            trailing = {
+                                                FixPill(
+                                                    text = if (isProvisioningKey) "Working" else "Set up",
+                                                    icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                                                    busy = isProvisioningKey,
+                                                    onClick = onConnectApiKey,
+                                                    modifier = Modifier.testTag("home_api_key_cta")
+                                                )
+                                            }
+                                        )
+                                    }
+                                    "keep_awake" -> {
+                                        RapchaRow(
+                                            icon = RapchaIcons.Bubble,
+                                            title = "Bubble needs you",
+                                            index = idx,
+                                            count = alertKinds.size,
+                                            cookie = tones.warnBox,
+                                            cookieInk = tones.warn,
+                                            onClick = onOpenKeepAwake,
+                                            modifier = Modifier.testTag("home_keep_awake_banner"),
+                                            trailing = {
+                                                FixPill(
+                                                    text = "Fix",
+                                                    icon = Icons.Rounded.Build,
+                                                    onClick = onOpenKeepAwake,
+                                                    modifier = Modifier.testTag("home_keep_awake_cta")
+                                                )
+                                            }
+                                        )
+                                    }
+                                    "retry" -> {
+                                        val failedClip = displayRetryClip ?: return@forEachIndexed
+                                        RapchaRow(
+                                            icon = null,
+                                            title = "Failed dictation",
+                                            line = "${failedClip.audioSec}s",
+                                            index = idx,
+                                            count = alertKinds.size,
+                                            leading = {
+                                                LongCookie(
+                                                    action = retryDone,
+                                                    icon = Icons.Rounded.CloudOff,
+                                                    size = 44.dp,
+                                                    iconSize = 22.dp,
+                                                    shape = SquareCookie,
+                                                    container = scheme.errorContainer,
+                                                    content = scheme.error
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .shakeOn(retryWrong)
+                                                .testTag("home_retry_dictation_card"),
+                                            trailing = {
+                                                FixPill(
+                                                    text = if (isRetryingDictation) "Typing" else "Retry",
+                                                    icon = Icons.Rounded.Refresh,
+                                                    danger = true,
+                                                    busy = isRetryingDictation,
+                                                    onClick = {
+                                                        if (!isRetryingDictation && retryDone.phase == LongPhase.Rest) {
+                                                            coroutineScope.launch {
+                                                                val result = FailedDictationRetryManager.retryPending(
+                                                                    context = context,
+                                                                    triggerSource = "home",
+                                                                    showToast = false
+                                                                )
+                                                                when (result) {
+                                                                    is FailedDictationRetryManager.RetryResult.Success -> {
+                                                                        retrySuccessSnapshot = failedClip
+                                                                        retryDone.play(success = true) {
+                                                                            retrySuccessSnapshot = null
+                                                                            retryDone.reset()
+                                                                            snack.show("Typed")
+                                                                        }
+                                                                    }
+                                                                    FailedDictationRetryManager.RetryResult.NoInternet -> {
+                                                                        retryWrong++
+                                                                        snack.show("No internet", Icons.Rounded.CloudOff, SnackKind.Removed)
+                                                                    }
+                                                                    FailedDictationRetryManager.RetryResult.MissingApiKey -> {
+                                                                        retryWrong++
+                                                                        snack.show("No key", Icons.Rounded.KeyOff, SnackKind.Removed)
+                                                                    }
+                                                                    is FailedDictationRetryManager.RetryResult.Failed -> {
+                                                                        retryWrong++
+                                                                        snack.show("Retry failed", Icons.Rounded.CloudOff, SnackKind.Removed)
+                                                                    }
+                                                                    else -> Unit
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("home_retry_dictation_button")
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
                 }
-            }
 
-            // Day-grouped list of this session's dictations (memory only)
-            if (groupedHistory.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "No dictations yet",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
+                // Top carousel: real bubble previews, then Words spoken and WPM
+                item(key = "home_carousel_section") {
+                    TopCarouselSection(
+                        activeChrome = activeChrome,
+                        onChooseChrome = onChooseChrome,
+                        totals = totals,
+                        autoScroll = autoScroll,
+                        initialPage = initialPage
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
+
+                // Pending Voice-First Learning Card (H9)
+                val firstPending = pendingCandidates.firstOrNull()
+                if (firstPending != null) {
+                    item(key = "pending_vocab_${firstPending.id}") {
+                        PendingCandidateCard(
+                            prompt = firstPending.spokenPrompt,
+                            cardTag = "home_pending_candidate_card",
+                            yesTag = "home_pending_candidate_yes",
+                            noTag = "home_pending_candidate_no",
+                            editTag = "home_pending_candidate_edit",
+                            onYes = {
+                                CustomVocabularyRepository.approveCandidate(firstPending.id)
+                                FloatingNotificationManager.cancelVocabularyNotification(context)
+                                snack.show("Added")
+                            },
+                            onNo = {
+                                CustomVocabularyRepository.rejectCandidate(firstPending.id)
+                                FloatingNotificationManager.cancelVocabularyNotification(context)
+                            },
+                            onEdit = { onOpenVoiceReview(firstPending.id) },
                             modifier = Modifier
-                                .padding(horizontal = 32.dp)
-                                .testTag("home_empty_history")
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .animateItem()
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
                     }
                 }
-            } else {
-                groupedHistory.forEach { (dateHeader, itemsInGroup) ->
-                    item(key = "header_$dateHeader") {
-                        Text(
-                            text = dateHeader,
-                            fontSize = 28.sp,
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Normal,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                        )
+
+                // Day-grouped history list or empty state (H10)
+                if (groupedHistory.isEmpty()) {
+                    item(key = "home_empty_state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 32.dp, vertical = 48.dp)
+                                .testTag("home_empty_history"),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CookieIcon(
+                                icon = Icons.Rounded.Mic,
+                                size = 88.dp,
+                                iconSize = 38.dp,
+                                shape = Cookie12Soft,
+                                container = scheme.surfaceContainerHigh,
+                                content = scheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Text(
+                                text = "No dictations yet",
+                                style = RapchaType.CardTitle,
+                                color = scheme.onBackground,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Tap the bubble and talk. Your words show up here.",
+                                style = RapchaType.Soft,
+                                color = scheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
-                    items(itemsInGroup, key = { it.id }) { item ->
-                        HistoryCardItem(
-                            item = item,
-                            isDark = isDark,
-                            onCopy = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Transcription", item.text))
-                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-                            },
-                            onShare = {
-                                val sendIntent = Intent().apply {
-                                    action = Intent.ACTION_SEND
-                                    putExtra(Intent.EXTRA_TEXT, item.text)
-                                    type = "text/plain"
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share Transcription"))
-                            },
-                            onDelete = { onDeleteItem(item.id) }
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
+                } else {
+                    groupedHistory.forEach { (dateHeader, itemsInGroup) ->
+                        item(key = "header_$dateHeader") {
+                            Text(
+                                text = dateHeader,
+                                style = RapchaType.PageTitle,
+                                color = scheme.onBackground,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                        items(itemsInGroup, key = { it.id }) { item ->
+                            HistoryCardItem(
+                                item = item,
+                                onCopy = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Transcription", item.text))
+                                    snack.show("Copied")
+                                },
+                                onShare = {
+                                    val sendIntent = Intent().apply {
+                                        action = Intent.ACTION_SEND
+                                        putExtra(Intent.EXTRA_TEXT, item.text)
+                                        type = "text/plain"
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share Transcription"))
+                                },
+                                onDeleteRequest = { pendingDeleteId = item.id },
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp)
+                                    .animateItem()
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
                     }
                 }
             }
         }
     }
+
+    pendingDeleteItem?.let { item ->
+        AskFirstDialog(
+            title = "Delete this?",
+            yes = "Delete",
+            onNo = { pendingDeleteId = null },
+            onYes = {
+                pendingDeleteId = null
+                onDeleteItem(item.id)
+                snack.show("Deleted", Icons.Rounded.DeleteOutline, SnackKind.Removed)
+            }
+        )
     }
 }
 
-/** Card height grows with the system font size so stats text never clips. */
+/** Shared expressive card for a pending vocabulary/shortcut suggestion (used on Home H9 and Dictionary D8). */
 @Composable
-private fun carouselHeight(): Dp {
-    val scale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
-    return 252.dp + 140.dp * (scale - 1f)
+internal fun PendingCandidateCard(
+    prompt: String,
+    cardTag: String,
+    yesTag: String,
+    noTag: String,
+    editTag: String,
+    onYes: () -> Unit,
+    onNo: () -> Unit,
+    onEdit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val done = rememberLongAction()
+    val locked = done.phase != LongPhase.Rest
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(scheme.primaryContainer, RoundedCornerShape(28.dp))
+            .padding(16.dp)
+            .testTag(cardTag),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            LongCookie(
+                action = done,
+                icon = Icons.Rounded.MenuBook,
+                size = 44.dp,
+                iconSize = 22.dp,
+                shape = SquareCookie,
+                container = scheme.surface,
+                content = scheme.primary
+            )
+            Text(
+                text = prompt,
+                style = RapchaType.Row,
+                color = scheme.onPrimaryContainer,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        FitButtons(gap = 8.dp) {
+            RapchaPill(
+                text = "No",
+                icon = Icons.Rounded.Close,
+                style = PillStyle.Soft,
+                container = scheme.surface,
+                enabled = !locked,
+                onClick = onNo,
+                modifier = Modifier.testTag(noTag)
+            )
+            RapchaPill(
+                text = "Edit",
+                icon = Icons.Rounded.Edit,
+                style = PillStyle.Soft,
+                container = scheme.surface,
+                enabled = !locked,
+                onClick = onEdit,
+                modifier = Modifier.testTag(editTag)
+            )
+            RapchaPill(
+                text = "Yes",
+                icon = Icons.Rounded.Check,
+                style = PillStyle.Main,
+                enabled = !locked,
+                after = 0L,
+                onClick = {
+                    done.play(success = true) {
+                        done.reset()
+                        onYes()
+                    }
+                },
+                modifier = Modifier.testTag(yesTag)
+            )
+        }
+    }
 }
 
-/**
- * Top carousel. Auto-advances every 19 s when idle (never mid-swipe). Pages 0 and 1 hold the
- * two real floating bubbles; only an explicit tap changes the active one.
- */
 @Composable
 private fun TopCarouselSection(
     activeChrome: BubbleChromeStyle,
     onChooseChrome: (BubbleChromeStyle) -> Unit,
     totals: DictationStats.Totals,
-    isDark: Boolean,
     autoScroll: Boolean,
     initialPage: Int
 ) {
     val totalPages = HomeCarouselPolicy.PAGE_COUNT
-    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { totalPages })
-    val formattedWords = remember(totals.words) { "%,d".format(totals.words) }
-    val wpm = totals.wpm
+    val safeStart = initialPage.coerceIn(0, totalPages - 1)
+    val state = rememberHomeCardsState(count = totalPages, start = safeStart)
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var isResumed by remember(lifecycleOwner) {
@@ -595,345 +573,194 @@ private fun TopCarouselSection(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(autoScroll, isResumed, pagerState.settledPage) {
-        if (!autoScroll || !isResumed) return@LaunchedEffect
-        delay(HomeCarouselPolicy.IDLE_PAGE_MS)
-        if (HomeCarouselPolicy.shouldAutoAdvance(idle = true, userInteracting = pagerState.isScrollInProgress)) {
-            val nextPage = HomeCarouselPolicy.nextPage(pagerState.settledPage)
-            pagerState.animateScrollToPage(
-                page = nextPage,
-                animationSpec = tween(
-                    durationMillis = if (nextPage == 0) 900 else 750,
-                    easing = androidx.compose.animation.core.FastOutSlowInEasing
-                )
-            )
-        }
-    }
+    val autoMoveMs = if (autoScroll && isResumed) HomeCarouselPolicy.IDLE_PAGE_MS else 0L
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        HorizontalPager(
-            state = pagerState,
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            pageSpacing = 12.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(carouselHeight())
-                .testTag("home_carousel")
-        ) { page ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 4.dp, vertical = 8.dp)
-            ) {
-                when (page) {
-                    HomeCarouselPolicy.PAGE_WORDS_BUBBLE -> BubbleChoicePage(
-                        style = BubbleChromeStyle.ORIGINAL,
-                        title = "Original bubble",
-                        active = activeChrome == BubbleChromeStyle.ORIGINAL,
-                        onChoose = { onChooseChrome(BubbleChromeStyle.ORIGINAL) },
-                        isDark = isDark
-                    )
-                    HomeCarouselPolicy.PAGE_MINI_BUBBLE -> BubbleChoicePage(
-                        style = BubbleChromeStyle.COMPACT,
-                        title = "Mini bubble",
-                        active = activeChrome == BubbleChromeStyle.COMPACT,
-                        onChoose = { onChooseChrome(BubbleChromeStyle.COMPACT) },
-                        isDark = isDark
-                    )
-                    HomeCarouselPolicy.PAGE_PIXEL_GLOW_BUBBLE -> BubbleChoicePage(
-                        style = BubbleChromeStyle.PIXEL_GLOW,
-                        title = "Pixel Glow",
-                        active = activeChrome == BubbleChromeStyle.PIXEL_GLOW,
-                        onChoose = { onChooseChrome(BubbleChromeStyle.PIXEL_GLOW) },
-                        isDark = isDark
-                    )
-                    HomeCarouselPolicy.PAGE_WORDS_SPOKEN -> StatCardView(
-                        statNumber = "$formattedWords words",
-                        statColor = MaterialTheme.colorScheme.primary,
-                        description = if (totals.words > 0) {
-                            "spoken so far across your dictation sessions"
-                        } else {
-                            "spoken so far\nComplete a dictation session to start tracking"
-                        },
-                        pageIndex = page,
-                        isDark = isDark
-                    )
-                    HomeCarouselPolicy.PAGE_WPM -> StatCardView(
-                        statNumber = "$wpm wpm",
-                        statColor = MaterialTheme.colorScheme.tertiary,
-                        description = if (wpm > 0) {
-                            "This is your words per minute speaking speed"
-                        } else {
-                            "Words per minute\nCalculated automatically from your voice typing"
-                        },
-                        pageIndex = page,
-                        isDark = isDark
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-        PagerDots(pagerState = pagerState, totalPages = totalPages)
-    }
-}
-
-@Composable
-private fun PagerDots(pagerState: PagerState, totalPages: Int) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.testTag("home_carousel_dots")
-    ) {
-        repeat(totalPages) { index ->
-            val isSelected = pagerState.currentPage == index
-            val dotWidth by animateDpAsState(
-                targetValue = if (isSelected) 22.dp else 6.dp,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
-                label = "dotWidth"
+    HomeCards(
+        state = state,
+        count = totalPages,
+        autoMoveMs = autoMoveMs,
+        pagerTag = "home_carousel",
+        dotsTag = "home_carousel_dots"
+    ) { index, inMiddle ->
+        when (index) {
+            HomeCarouselPolicy.PAGE_WORDS_BUBBLE -> BubbleChoicePage(
+                style = BubbleChromeStyle.ORIGINAL,
+                title = "Original",
+                active = activeChrome == BubbleChromeStyle.ORIGINAL,
+                onChoose = { onChooseChrome(BubbleChromeStyle.ORIGINAL) }
             )
-            val dotColor by animateColorAsState(
-                targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                animationSpec = tween(durationMillis = 350),
-                label = "dotColor"
+            HomeCarouselPolicy.PAGE_MINI_BUBBLE -> BubbleChoicePage(
+                style = BubbleChromeStyle.COMPACT,
+                title = "Mini",
+                active = activeChrome == BubbleChromeStyle.COMPACT,
+                onChoose = { onChooseChrome(BubbleChromeStyle.COMPACT) }
             )
-            Box(
-                modifier = Modifier
-                    .height(6.dp)
-                    .width(dotWidth)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(dotColor)
+            HomeCarouselPolicy.PAGE_PIXEL_GLOW_BUBBLE -> BubbleChoicePage(
+                style = BubbleChromeStyle.PIXEL_GLOW,
+                title = "Pixel Glow",
+                active = activeChrome == BubbleChromeStyle.PIXEL_GLOW,
+                onChoose = { onChooseChrome(BubbleChromeStyle.PIXEL_GLOW) }
+            )
+            HomeCarouselPolicy.PAGE_WORDS_SPOKEN -> WordsCard(
+                words = totals.words.toLong(),
+                play = inMiddle,
+                modifier = Modifier.testTag("stats_card_$index")
+            )
+            HomeCarouselPolicy.PAGE_WPM -> SpeedCard(
+                wordsInMinute = totals.wpm,
+                play = inMiddle,
+                modifier = Modifier.testTag("stats_card_$index")
             )
         }
     }
 }
 
-/**
- * One bubble choice card. The preview inside is a completely static mock-up (zero infinite
- * animations, mock buttons only show a quick press effect and do nothing real). Tapping
- * anywhere on the card outside the preview buttons chooses that bubble.
- */
 @Composable
 private fun BubbleChoicePage(
     style: BubbleChromeStyle,
     title: String,
     active: Boolean,
-    onChoose: () -> Unit,
-    isDark: Boolean = false
+    onChoose: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val view = LocalView.current
     val key = style.stored()
-    val chosenGreen = Color(0xFF16A34A)
-    val unselectedBorder = if (isDark) {
-        MaterialTheme.colorScheme.outlineVariant
-    } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-    }
-    val cardShape = RoundedCornerShape(26.dp)
+    val cardShape = RoundedCornerShape(28.dp)
 
-    val cardScale by animateFloatAsState(
-        targetValue = if (active) 1f else 0.96f,
-        animationSpec = tween(durationMillis = 200),
-        label = "bubble_card_scale_$key"
-    )
-    val cardAlpha by animateFloatAsState(
-        targetValue = if (active) 1f else 0.60f,
-        animationSpec = tween(durationMillis = 200),
-        label = "bubble_card_alpha_$key"
+    val borderColor by animateColorAsState(
+        targetValue = if (active) scheme.primary else scheme.outlineVariant.copy(alpha = 0.45f),
+        animationSpec = RapchaMotion.smooth(280),
+        label = "bubble_border_color_$key"
     )
     val borderWidth by animateDpAsState(
         targetValue = if (active) 3.dp else 1.dp,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = RapchaMotion.smooth(250),
         label = "bubble_border_width_$key"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (active) chosenGreen else unselectedBorder,
-        animationSpec = tween(durationMillis = 200),
-        label = "bubble_border_color_$key"
-    )
-    val glowStrength by animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = tween(durationMillis = 200),
-        label = "bubble_glow_strength_$key"
-    )
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-                alpha = cardAlpha
-            }
-            .drawBehind {
-                if (glowStrength > 0.01f) {
-                    val baseCornerPx = 26.dp.toPx()
-                    val layers = listOf(
-                        Pair(2.dp.toPx(), if (isDark) 0.20f else 0.16f),
-                        Pair(5.dp.toPx(), if (isDark) 0.12f else 0.09f),
-                        Pair(8.dp.toPx(), if (isDark) 0.06f else 0.04f)
-                    )
-                    for ((spread, alphaFactor) in layers) {
-                        drawRoundRect(
-                            color = chosenGreen.copy(alpha = alphaFactor * glowStrength),
-                            topLeft = Offset(-spread, -spread),
-                            size = Size(size.width + spread * 2f, size.height + spread * 2f),
-                            cornerRadius = CornerRadius(baseCornerPx + spread, baseCornerPx + spread)
-                        )
-                    }
+            .background(scheme.surface, cardShape)
+            .border(borderWidth, borderColor, cardShape)
+            .selectable(
+                selected = active,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.RadioButton,
+                onClick = {
+                    view.tick()
+                    onChoose()
                 }
-            }
-            .shadow(
-                elevation = (8f * glowStrength).dp,
-                shape = cardShape,
-                ambientColor = chosenGreen,
-                spotColor = chosenGreen
             )
+            .testTag("bubble_page_$key")
     ) {
-        Card(
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .clip(cardShape)
-                .selectable(
-                    selected = active,
-                    role = Role.RadioButton,
-                    onClick = onChoose
-                )
-                .testTag("bubble_page_$key"),
-            shape = cardShape,
-            colors = CardDefaults.cardColors(
-                containerColor = if (isDark) {
-                    MaterialTheme.colorScheme.surfaceContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLowest
-                }
-            ),
-            border = BorderStroke(borderWidth, borderColor),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 14.dp, top = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 18.dp, end = 16.dp, top = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 17.sp,
-                        lineHeight = 25.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Start,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    if (active) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(chosenGreen)
-                                .testTag("bubble_active_$key"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Check,
-                                contentDescription = "$title chosen",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .border(
-                                    width = 2.dp,
-                                    color = unselectedBorder,
-                                    shape = CircleShape
-                                )
-                                .testTag("bubble_unselected_$key")
-                        )
-                    }
-                }
-
+            Text(
+                text = title,
+                style = RapchaType.CardTitle,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            if (active) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .testTag("bubble_preview_$key"),
+                        .size(30.dp)
+                        .popIn(key = "check_$key")
+                        .background(scheme.primary, SquareCookie)
+                        .testTag("bubble_active_$key"),
                     contentAlignment = Alignment.Center
                 ) {
-                    val base = LocalDensity.current
-                    val previewContext = LocalContext.current
-                    val isLowPower = remember(previewContext) {
-                        com.princeniithompson.rapcha.service.floating.DevicePerformanceTier.isLowPowerDevice(previewContext)
-                    }
-                    CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1f)) {
-                        MyApplicationTheme(darkTheme = true, dynamicColor = true) {
-                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                when (style) {
-                                    BubbleChromeStyle.ORIGINAL -> {
-                                        FloatingDictationPopup(
-                                            transcriptText = "Hey, I'm on my way. See you in ten minutes with the notes ready.",
-                                            isRecording = true,
-                                            isPendingFinalizing = false,
-                                            isPolishing = false,
-                                            elapsedSeconds = 12,
-                                            audioAmplitude = 0f,
-                                            mimicTalkingWhenSilent = true,
-                                            bubbleVisible = false,
-                                            lowPower = isLowPower,
-                                            staticPreview = true,
-                                            onCancelClick = {},
-                                            onPolishClick = {},
-                                            onCompleteClick = {},
-                                            onLifebuoyClick = {}
-                                        )
-                                    }
-                                    BubbleChromeStyle.COMPACT -> {
-                                        CompactRecordingBar(
-                                            elapsedSeconds = 7,
-                                            appName = "Listening",
-                                            palette = rememberDynamicAuroraPalette(),
-                                            audioAmplitude = 0f,
-                                            mimicTalkingWhenSilent = true,
-                                            bubbleVisible = false,
-                                            lowPower = isLowPower,
-                                            staticPreview = true,
-                                            onCancel = {},
-                                            onComplete = {}
-                                        )
-                                    }
-                                    BubbleChromeStyle.PIXEL_GLOW -> {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            PixelGlowOverlayPill(
-                                                audioAmplitude = 0.42f,
-                                                isDockedAboveKeyboard = true,
-                                                isRecording = true,
-                                                lowPower = isLowPower,
-                                                bubbleVisible = false,
-                                                staticPreview = true,
-                                                onKeyboardOrCancelClick = {},
-                                                onCompleteClick = {}
-                                            )
-                                        }
-                                    }
-                                }
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "$title chosen",
+                        tint = scheme.onPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .border(2.dp, scheme.outline, CircleShape)
+                        .testTag("bubble_unselected_$key")
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(10.dp)
+                .testTag("bubble_preview_$key"),
+            contentAlignment = Alignment.Center
+        ) {
+            val base = LocalDensity.current
+            val previewContext = LocalContext.current
+            val isLowPower = remember(previewContext) {
+                DevicePerformanceTier.isLowPowerDevice(previewContext)
+            }
+            val naturalWidth = when (style) {
+                BubbleChromeStyle.ORIGINAL -> 360.dp
+                BubbleChromeStyle.COMPACT -> 320.dp
+                BubbleChromeStyle.PIXEL_GLOW -> 320.dp
+            }
+            CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1f)) {
+                MyApplicationTheme(darkTheme = true, dynamicColor = true) {
+                    FitPreview(naturalWidth = naturalWidth) {
+                        when (style) {
+                            BubbleChromeStyle.ORIGINAL -> {
+                                FloatingDictationPopup(
+                                    transcriptText = "Hey, I'm on my way. See you in ten minutes.",
+                                    isRecording = true,
+                                    isPendingFinalizing = false,
+                                    isPolishing = false,
+                                    elapsedSeconds = 12,
+                                    audioAmplitude = 0f,
+                                    mimicTalkingWhenSilent = true,
+                                    bubbleVisible = false,
+                                    lowPower = isLowPower,
+                                    staticPreview = true,
+                                    onCancelClick = {},
+                                    onPolishClick = {},
+                                    onCompleteClick = {},
+                                    onLifebuoyClick = {}
+                                )
+                            }
+                            BubbleChromeStyle.COMPACT -> {
+                                CompactRecordingBar(
+                                    elapsedSeconds = 7,
+                                    appName = "Listening",
+                                    palette = rememberDynamicAuroraPalette(),
+                                    audioAmplitude = 0f,
+                                    mimicTalkingWhenSilent = true,
+                                    bubbleVisible = false,
+                                    lowPower = isLowPower,
+                                    staticPreview = true,
+                                    onCancel = {},
+                                    onComplete = {}
+                                )
+                            }
+                            BubbleChromeStyle.PIXEL_GLOW -> {
+                                PixelGlowOverlayPill(
+                                    audioAmplitude = 0.42f,
+                                    isDockedAboveKeyboard = true,
+                                    isRecording = true,
+                                    lowPower = isLowPower,
+                                    bubbleVisible = false,
+                                    staticPreview = true,
+                                    onKeyboardOrCancelClick = {},
+                                    onCompleteClick = {}
+                                )
                             }
                         }
                     }
@@ -943,135 +770,139 @@ private fun BubbleChoicePage(
     }
 }
 
-/** Reusable clean stats card view (v24). */
-@Composable
-private fun StatCardView(
-    statNumber: String,
-    statColor: Color,
-    description: String,
-    pageIndex: Int,
-    isDark: Boolean = false
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("stats_card_$pageIndex"),
-        shape = RoundedCornerShape(26.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLowest
-        ),
-        border = if (isDark) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = statNumber,
-                fontSize = 34.sp,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Normal,
-                color = statColor,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = description,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                lineHeight = 20.sp
-            )
-        }
-    }
-}
-
-/** Daily history card (v24 style): text, time, Copy | Share | more (Copy text, Delete). */
 @Composable
 private fun HistoryCardItem(
     item: RecentDictations.Item,
     onCopy: () -> Unit,
     onShare: () -> Unit,
-    onDelete: () -> Unit,
-    isDark: Boolean = false
+    onDeleteRequest: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val moreTap = rememberShortTap()
     var showMenu by rememberSaveable { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
 
-    Card(
-        modifier = Modifier
+    Column(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .testTag("history_card_${item.id}"),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLowest
-        ),
-        border = if (isDark) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            .background(scheme.surface, RoundedCornerShape(28.dp))
+            .padding(start = 18.dp, end = 14.dp, top = 18.dp, bottom = 14.dp)
+            .testTag("history_card_${item.id}")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp)
+        Text(
+            text = item.text,
+            style = RapchaType.Body,
+            color = scheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = item.formattedTime(),
+            style = RapchaType.Small,
+            color = scheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = item.text,
-                fontSize = 15.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = item.formattedTime(),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val btnBg = MaterialTheme.colorScheme.surfaceContainerHigh
-                val btnInk = MaterialTheme.colorScheme.onSurfaceVariant
-                HistoryPill(Icons.Filled.ContentCopy, "Copy", btnBg, btnInk, onCopy)
-                HistoryPill(Icons.Filled.Share, "Share", btnBg, btnInk, onShare)
-                Spacer(modifier = Modifier.weight(1f))
-                Box {
-                    IconButton(onClick = { showMenu = true }, modifier = Modifier.size(32.dp)) {
+            FitButtons(modifier = Modifier.weight(1f), gap = 8.dp) {
+                RapchaPill(
+                    text = if (copied) "Copied" else "Copy",
+                    icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    style = if (copied) PillStyle.On else PillStyle.Soft,
+                    onClick = {
+                        onCopy()
+                        copied = true
+                        scope.launch {
+                            delay(1800)
+                            copied = false
+                        }
+                    }
+                )
+                RapchaPill(
+                    text = "Share",
+                    icon = Icons.Rounded.Share,
+                    style = PillStyle.Soft,
+                    onClick = onShare
+                )
+            }
+            Box {
+                val moreTurn by animateFloatAsState(
+                    targetValue = if (moreTap.down) -12f else 0f,
+                    animationSpec = RapchaMotion.bounce(450),
+                    label = "more_turn"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .shortTap(moreTap, after = 80L, label = "More options") { showMenu = true }
+                        .semantics { contentDescription = "More options" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(
+                                color = if (showMenu) scheme.primaryContainer else Color.Transparent,
+                                shape = SquareCookie
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = "More options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = null,
+                            tint = if (showMenu) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer { rotationZ = moreTurn }
                         )
                     }
-                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Copy text") },
-                            onClick = {
-                                showMenu = false
-                                onCopy()
-                            },
-                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            onClick = {
-                                showMenu = false
-                                onDelete()
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                            }
-                        )
+                }
+
+                if (showMenu) {
+                    Popup(
+                        alignment = Alignment.TopEnd,
+                        offset = IntOffset(0, 128),
+                        onDismissRequest = { showMenu = false },
+                        properties = PopupProperties(focusable = true)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(176.dp)
+                                .popIn(key = "menu_${item.id}"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            MenuBlockRow(
+                                icon = Icons.Rounded.ContentCopy,
+                                label = "Copy",
+                                iconContainer = scheme.primaryContainer,
+                                iconTint = scheme.onPrimaryContainer,
+                                textColor = scheme.onSurface,
+                                onClick = {
+                                    showMenu = false
+                                    onCopy()
+                                    copied = true
+                                    scope.launch {
+                                        delay(1800)
+                                        copied = false
+                                    }
+                                }
+                            )
+                            MenuBlockRow(
+                                icon = Icons.Rounded.DeleteOutline,
+                                label = "Delete",
+                                iconContainer = scheme.errorContainer,
+                                iconTint = scheme.error,
+                                textColor = scheme.error,
+                                onClick = {
+                                    showMenu = false
+                                    onDeleteRequest()
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1080,24 +911,40 @@ private fun HistoryCardItem(
 }
 
 @Composable
-private fun HistoryPill(
+private fun MenuBlockRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    background: Color,
-    ink: Color,
+    iconContainer: Color,
+    iconTint: Color,
+    textColor: Color,
     onClick: () -> Unit
 ) {
-    Box(
+    val scheme = MaterialTheme.colorScheme
+    val tap = rememberShortTap()
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(background)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .fillMaxWidth()
+            .shadow(8.dp, RoundedCornerShape(18.dp))
+            .background(scheme.surface, RoundedCornerShape(18.dp))
+            .shortTap(tap, after = 120L, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(imageVector = icon, contentDescription = label, tint = ink, modifier = Modifier.size(14.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(text = label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = ink)
-        }
+        CookieIcon(
+            icon = icon,
+            size = 36.dp,
+            iconSize = 18.dp,
+            container = iconContainer,
+            content = iconTint,
+            tilt = tap.down
+        )
+        Text(
+            text = label,
+            style = RapchaType.Row,
+            fontWeight = FontWeight.Medium,
+            color = textColor
+        )
     }
 }

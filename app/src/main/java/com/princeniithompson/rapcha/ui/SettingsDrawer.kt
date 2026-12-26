@@ -98,6 +98,7 @@ import com.princeniithompson.rapcha.data.ThemeRepository
 import com.princeniithompson.rapcha.ui.components.DrawerStandaloneUsageSection
 import com.princeniithompson.rapcha.ui.components.elevatedCardBorder
 import com.princeniithompson.rapcha.ui.components.elevatedCardSurfaceColor
+import com.princeniithompson.rapcha.ui.expressive.KeyIcons
 
 internal enum class SegmentPosition {
     SINGLE,
@@ -189,22 +190,29 @@ internal fun SettingsContent(
         }
     }
 
-    val cardColor = elevatedCardSurfaceColor()
+    val c = MaterialTheme.colorScheme
+    val t = com.princeniithompson.rapcha.ui.expressive.rapchaTones()
     val statusDotColor = when {
-        hasApiError -> Color(0xFFDC2626)
-        allSystemsReady -> Color(0xFF16A34A)
-        else -> Color(0xFFEA580C)
+        hasApiError -> c.error
+        allSystemsReady -> t.good
+        else -> t.warn
     }
     val statusDotDescription = when {
         hasApiError -> "Key error"
         allSystemsReady -> "Ready"
         else -> "Needs setup"
     }
+    val statusLine = when {
+        hasApiError -> "Key rejected"
+        !apiKeyConfigured -> "Not set"
+        allSystemsReady -> "Working \u00B7 $maskedPreview"
+        else -> maskedPreview.ifBlank { "Needs setup" }
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(c.background)
             .testTag("settings_content")
     ) {
         Column(
@@ -216,7 +224,7 @@ internal fun SettingsContent(
         ) {
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Top editorial brand header: Rapcha emblem + title + close button
+            // Top brand bar: Lifesaver ring + Rapcha + close button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -224,176 +232,143 @@ internal fun SettingsContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_lifebuoy_ring),
-                    contentDescription = null,
-                    modifier = Modifier.size(30.dp)
-                )
+                com.princeniithompson.rapcha.ui.expressive.LifesaverRing(size = 28.dp)
                 Text(
                     text = "Rapcha",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Name,
+                    color = c.onBackground,
                     textAlign = TextAlign.Start,
                     modifier = Modifier
                         .weight(1f)
                         .semantics { heading() }
                 )
                 if (onCloseDrawer != null) {
-                    FilledTonalIconButton(
+                    com.princeniithompson.rapcha.ui.expressive.BarIcon(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Close menu",
                         onClick = onCloseDrawer,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = cardColor,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
                         modifier = Modifier.testTag("settings_close_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close menu",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // 1. Tappable Key Card (exact drawer card look, Key icon + status dot + chevron)
-            Surface(
-                onClick = onOpenAccount,
-                shape = RoundedCornerShape(22.dp),
-                color = cardColor,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = elevatedCardBorder(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("drawer_profile_card")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(modifier = Modifier.size(48.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (hasApiError) {
-                                        MaterialTheme.colorScheme.errorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    }
-                                )
-                                .testTag("drawer_key_icon_badge"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Key,
-                                contentDescription = null,
-                                tint = if (hasApiError) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                },
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(statusDotColor)
-                                .border(width = 2.dp, color = cardColor, shape = CircleShape)
-                                .semantics { contentDescription = statusDotDescription }
-                                .testTag("drawer_avatar_status_dot")
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "API key",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 16.sp,
-                                lineHeight = 24.sp
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Start,
-                            maxLines = if (isLargeFont) 2 else 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = maskedPreview.ifBlank { "Not set" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Start,
-                            maxLines = if (isLargeFont) 2 else 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "Open API key",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // 2. Standalone containerless usage lines (tap either line to view full Daily Usage details)
-            DrawerStandaloneUsageSection(
-                snapshot = usage,
-                onClick = onOpenUsageDetails
-            )
+            // 1. Key card (48dp cookie + 3-color status dot)
+            val keyCardTap = com.princeniithompson.rapcha.ui.expressive.rememberShortTap()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface, RoundedCornerShape(24.dp))
+                    .then(
+                        with(com.princeniithompson.rapcha.ui.expressive.RapchaMotion) {
+                            Modifier
+                        }
+                    )
+                    .clickable(onClick = onOpenAccount)
+                    .padding(horizontal = 14.dp, vertical = 14.dp)
+                    .testTag("drawer_profile_card"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(modifier = Modifier.size(52.dp)) {
+                    com.princeniithompson.rapcha.ui.expressive.CookieIcon(
+                        icon = KeyIcons.Key,
+                        size = 48.dp,
+                        iconSize = 23.dp,
+                        container = if (hasApiError) c.errorContainer else c.primaryContainer,
+                        content = if (hasApiError) c.onErrorContainer else c.onPrimaryContainer,
+                        tilt = keyCardTap.down,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .testTag("drawer_key_icon_badge")
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                            .border(width = 2.dp, color = c.surface, shape = CircleShape)
+                            .semantics { contentDescription = statusDotDescription }
+                            .testTag("drawer_avatar_status_dot")
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "API key",
+                        style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Row.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.onSurface,
+                        maxLines = if (isLargeFont) 2 else 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = statusLine,
+                        style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Small,
+                        color = if (hasApiError) c.error else c.onSurfaceVariant,
+                        maxLines = if (isLargeFont) 2 else 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Open API key",
+                    tint = c.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
 
-            // 3. System animations off alert (only visible when phone animations are turned off)
+            // 2. Animations off orange card (only when phone animations are turned off)
             if (systemAnimationsDisabled) {
                 Spacer(modifier = Modifier.height(14.dp))
                 DrawerAnimationsOffAlertCard(
                     onClick = onOpenAnimationSettings
                 )
             }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // 3. Today bars (shows what is LEFT)
+            DrawerStandaloneUsageSection(
+                snapshot = usage,
+                onClick = onOpenUsageDetails
+            )
         }
 
-        // Pinned bottom Settings row (respects navigation bar inset)
+        // Pinned bottom Settings row clear of navigation bar
         Surface(
             onClick = onOpenSettings,
-            color = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onBackground,
+            color = c.surface,
+            contentColor = c.onSurface,
+            shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
                 .testTag("drawer_settings_row")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(24.dp)
+                com.princeniithompson.rapcha.ui.expressive.CookieIcon(
+                    icon = Icons.Rounded.Settings,
+                    size = 38.dp,
+                    iconSize = 20.dp,
+                    container = c.surfaceContainerHigh,
+                    content = c.primary
                 )
                 Text(
                     text = "Settings",
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Row.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.onSurface,
                     textAlign = TextAlign.Start
                 )
             }
@@ -406,11 +381,13 @@ internal fun DrawerAnimationsOffAlertCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val t = com.princeniithompson.rapcha.ui.expressive.rapchaTones()
+    val c = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
-        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = RoundedCornerShape(22.dp),
+        color = t.warnBox,
+        contentColor = c.onSurface,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
@@ -423,10 +400,12 @@ internal fun DrawerAnimationsOffAlertCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            TonalIconWell(
+            com.princeniithompson.rapcha.ui.expressive.CookieIcon(
                 icon = Icons.Rounded.ErrorOutline,
-                containerColor = MaterialTheme.colorScheme.error,
-                contentColor = MaterialTheme.colorScheme.onError
+                size = 40.dp,
+                iconSize = 20.dp,
+                container = t.warn,
+                content = t.onWarn
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -434,25 +413,22 @@ internal fun DrawerAnimationsOffAlertCard(
             ) {
                 Text(
                     text = "Animations off",
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Row.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.onSurface,
                     textAlign = TextAlign.Start
                 )
                 Text(
                     text = "Tap to turn phone animations on.",
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Small,
+                    color = c.onSurfaceVariant,
                     textAlign = TextAlign.Start
                 )
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = "Open phone animation settings",
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.size(22.dp)
+                tint = t.warn,
+                modifier = Modifier.size(20.dp)
             )
         }
     }

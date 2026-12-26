@@ -25,10 +25,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.princeniithompson.rapcha.core.ApiConfig
+import com.princeniithompson.rapcha.core.ClipboardKeyGuard
 import com.princeniithompson.rapcha.service.FloatingBubbleManager
+import com.princeniithompson.rapcha.service.autokey.AutoKeyFeatureFlags
 import com.princeniithompson.rapcha.service.autokey.AutoKeyPhase
 import com.princeniithompson.rapcha.service.autokey.AutoKeySessionUiState
 import com.princeniithompson.rapcha.ui.VoiceTypingViewModel
+import com.princeniithompson.rapcha.ui.expressive.AutomaticSheet
+import com.princeniithompson.rapcha.ui.expressive.KeyTry
+import com.princeniithompson.rapcha.ui.expressive.ManualSheet
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -110,6 +115,9 @@ fun SetupChecklistScreen(
     var savedWebStep by rememberSaveable { mutableIntStateOf(ONBOARDING_WEB_STEP_MIN) }
     var showingApiKeyStep by rememberSaveable { mutableStateOf(false) }
     var pasteFeedback by remember { mutableStateOf("") }
+    var showAutomaticSheet by rememberSaveable { mutableStateOf(false) }
+    var showManualSheet by rememberSaveable { mutableStateOf(false) }
+    var manualProblem by rememberSaveable { mutableStateOf<String?>(null) }
 
     val cancelSimulationJobs: () -> Unit = {
         simJob?.cancel()
@@ -147,6 +155,19 @@ fun SetupChecklistScreen(
             if (!viewModel.openAiStudioManual()) {
                 Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    LaunchedEffect(showingApiKeyStep, autoKeyState.phase) {
+        if (!isSimulationMode && showingApiKeyStep && autoKeyState.phase == AutoKeyPhase.FALLBACK_MANUAL) {
+            manualProblem = when (autoKeyState.errorMessage) {
+                "Key rejected", "Invalid key" -> "This API key does not work. Get a new one."
+                "No browser found" -> "No browser found on this phone."
+                else -> null
+            }
+            showAutomaticSheet = false
+            showManualSheet = true
+            viewModel.resetAutomaticBetaState()
         }
     }
 
@@ -250,25 +271,37 @@ fun SetupChecklistScreen(
         }
     }
 
+    val startAutomaticFlow: () -> Unit = {
+        pasteFeedback = ""
+        if (isSimulationMode) {
+            simJob?.cancel()
+            simJob = coroutineScope.launch {
+                simAutoKeyPhaseName = AutoKeyPhase.SCANNING_PAGE.name
+                simAutoKeyStatusLabel = "Connecting"
+                delay(750L)
+                simAutoKeyPhaseName = AutoKeyPhase.SUCCESS.name
+                simAutoKeyStatusLabel = ""
+                simApiKey = SIMULATED_TEST_API_KEY
+            }
+        } else if (!viewModel.canDrawOverlays()) {
+            triggerBubblePermission()
+            Toast.makeText(context, "Please grant 'Draw over other apps' permission", Toast.LENGTH_LONG).show()
+        } else {
+            viewModel.startAutomaticBetaKeyFetch()
+        }
+    }
+
     val handleGetKey: () -> Unit = {
         pasteFeedback = ""
         if (isSimulationMode) {
-            if (isAccessibilityConnected) {
-                simJob?.cancel()
-                simJob = coroutineScope.launch {
-                    simAutoKeyPhaseName = AutoKeyPhase.SCANNING_PAGE.name
-                    simAutoKeyStatusLabel = "Connecting"
-                    delay(750L)
-                    simAutoKeyPhaseName = AutoKeyPhase.SUCCESS.name
-                    simAutoKeyStatusLabel = ""
-                    simApiKey = SIMULATED_TEST_API_KEY
-                }
+            if (isAccessibilityConnected && AutoKeyFeatureFlags.AUTOMATIC_BETA_ENABLED) {
+                showAutomaticSheet = true
             } else {
                 showSimManualBrowser = true
             }
         } else {
-            if (isAccessibilityConnected) {
-                viewModel.startAutomaticBetaKeyFetch()
+            if (isAccessibilityConnected && AutoKeyFeatureFlags.AUTOMATIC_BETA_ENABLED) {
+                showAutomaticSheet = true
             } else if (!viewModel.openAiStudioManual()) {
                 Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
             }
@@ -335,6 +368,56 @@ fun SetupChecklistScreen(
                 onClose = completeAndEnterHome
             )
         }
+    }
+
+    if (showAutomaticSheet) {
+        AutomaticSheet(
+            onStart = startAutomaticFlow,
+            onDismiss = { showAutomaticSheet = false }
+        )
+    }
+
+    if (showManualSheet) {
+        ManualSheet(
+            maskedKey = if (hasApiKey) ClipboardKeyGuard.maskKeyPreview(activeApiKey) else "",
+            problem = manualProblem,
+            onGetKey = {
+                if (isSimulationMode) {
+                    showSimManualBrowser = true
+                } else if (!viewModel.openAiStudioManual()) {
+                    Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onPaste = {
+                if (isSimulationMode) {
+                    simApiKey = SIMULATED_TEST_API_KEY
+                    KeyTry.Saved
+                } else {
+                    when (viewModel.pasteApiKeyFromClipboard()) {
+                        VoiceTypingViewModel.ClipboardPasteResult.SAVED -> KeyTry.Saved
+                        VoiceTypingViewModel.ClipboardPasteResult.NOT_A_KEY -> KeyTry.NotAKey
+                        VoiceTypingViewModel.ClipboardPasteResult.EMPTY -> KeyTry.Empty
+                    }
+                }
+            },
+            onType = { text ->
+                val key = ClipboardKeyGuard.extractGeminiKey(text)
+                if (key == null) {
+                    KeyTry.NotAKey
+                } else {
+                    if (isSimulationMode) {
+                        simApiKey = key
+                    } else {
+                        viewModel.setCustomApiKey(key)
+                    }
+                    KeyTry.Saved
+                }
+            },
+            onDismiss = {
+                showManualSheet = false
+                manualProblem = null
+            }
+        )
     }
 
     if (isSimulationMode && showSimManualBrowser) {

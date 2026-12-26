@@ -21,20 +21,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyOff
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.WarningAmber
 import com.princeniithompson.rapcha.ui.components.RapchaIcons
+import com.princeniithompson.rapcha.ui.expressive.KeyIcons
+import com.princeniithompson.rapcha.ui.expressive.KeyTry
+import com.princeniithompson.rapcha.ui.expressive.LocalRapchaSnack
+import com.princeniithompson.rapcha.ui.expressive.NavCookieItem
+import com.princeniithompson.rapcha.ui.expressive.RapchaSnackHost
+import com.princeniithompson.rapcha.ui.expressive.RapchaSnackState
+import com.princeniithompson.rapcha.ui.expressive.SnackKind
+import com.princeniithompson.rapcha.ui.expressive.pageIn
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -144,13 +153,33 @@ fun VoiceTypingScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val snack = remember { RapchaSnackState() }
     var resumeTick by remember { mutableIntStateOf(0) }
     var pasteFeedback by remember { mutableStateOf("") }
 
+    var showAccessibilityDisclosure by rememberSaveable { mutableStateOf(false) }
+    var showKeepAwakeScreen by rememberSaveable { mutableStateOf(false) }
+    var showAccountScreen by rememberSaveable { mutableStateOf(false) }
+    var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var showUsageDetailsScreen by rememberSaveable { mutableStateOf(false) }
+    var showDiagnosticsScreen by rememberSaveable { mutableStateOf(false) }
+    var showVocabReviewScreen by rememberSaveable { mutableStateOf(false) }
+    var showVoicePracticeScreen by rememberSaveable { mutableStateOf(false) }
+    var showTelescopePracticeScreen by rememberSaveable { mutableStateOf(false) }
+    var activeVocabCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
+
     LaunchedEffect(autoKeyState.phase) {
-        if (autoKeyState.phase == AutoKeyPhase.SUCCESS) {
-            pasteFeedback = ""
-            Toast.makeText(context, "API key saved", Toast.LENGTH_SHORT).show()
+        when (autoKeyState.phase) {
+            AutoKeyPhase.SUCCESS -> {
+                pasteFeedback = ""
+                if (!showAccountScreen) snack.show("Key saved")
+                viewModel.resetAutomaticBetaState()
+            }
+            AutoKeyPhase.STOPPED -> {
+                snack.show("Stopped", KeyIcons.Stop, SnackKind.Info)
+                viewModel.resetAutomaticBetaState()
+            }
+            else -> Unit
         }
     }
 
@@ -161,7 +190,7 @@ fun VoiceTypingScreen(
                 viewModel.refreshPermissions()
                 if (viewModel.onForegroundResumed()) {
                     pasteFeedback = ""
-                    Toast.makeText(context, "API key saved", Toast.LENGTH_SHORT).show()
+                    if (!showAccountScreen) snack.show("Key saved")
                 }
                 ApiUsageRepository.refreshIfDayRolledOver()
             }
@@ -184,16 +213,6 @@ fun VoiceTypingScreen(
             selectedTabName = MainScreenTab.DICTIONARY.name
         }
     }
-    var showAccessibilityDisclosure by rememberSaveable { mutableStateOf(false) }
-    var showKeepAwakeScreen by rememberSaveable { mutableStateOf(false) }
-    var showAccountScreen by rememberSaveable { mutableStateOf(false) }
-    var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
-    var showUsageDetailsScreen by rememberSaveable { mutableStateOf(false) }
-    var showDiagnosticsScreen by rememberSaveable { mutableStateOf(false) }
-    var showVocabReviewScreen by rememberSaveable { mutableStateOf(false) }
-    var showVoicePracticeScreen by rememberSaveable { mutableStateOf(false) }
-    var showTelescopePracticeScreen by rememberSaveable { mutableStateOf(false) }
-    var activeVocabCandidateId by rememberSaveable { mutableStateOf<String?>(null) }
     val deviceHealthStatus = remember(resumeTick, drawerState.isOpen, showSettingsScreen) {
         DeviceProtectionManager.collectStatus(context)
     }
@@ -205,7 +224,7 @@ fun VoiceTypingScreen(
     LaunchedEffect(autoKeyState.needsAccessibility) {
         if (autoKeyState.needsAccessibility) {
             showAccessibilityDisclosure = true
-            Toast.makeText(context, "Turn on Typing first", Toast.LENGTH_SHORT).show()
+            snack.show("Turn on Typing first", Icons.Rounded.WarningAmber, SnackKind.Info)
             viewModel.resetAutomaticBetaState()
         }
     }
@@ -321,46 +340,63 @@ fun VoiceTypingScreen(
     val openManualBrowser: () -> Unit = {
         pasteFeedback = ""
         if (!viewModel.openAiStudioManual()) {
-            Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
+            snack.show("No browser found", Icons.Rounded.WarningAmber, SnackKind.Removed)
         }
     }
     val startAutomaticBeta: () -> Unit = {
         pasteFeedback = ""
-        if (!isAccessibilityConnected) {
-            showAccessibilityDisclosure = true
-            Toast.makeText(context, "Turn on Typing first", Toast.LENGTH_SHORT).show()
-        } else {
-            viewModel.startAutomaticBetaKeyFetch()
+        when {
+            !isAccessibilityConnected -> {
+                showAccessibilityDisclosure = true
+                snack.show("Turn on Typing first", Icons.Rounded.WarningAmber, SnackKind.Info)
+            }
+            !viewModel.canDrawOverlays() -> {
+                openOverlaySettings()
+                snack.show("Allow drawing over other apps first", Icons.Rounded.WarningAmber, SnackKind.Info)
+            }
+            else -> {
+                viewModel.startAutomaticBetaKeyFetch()
+            }
         }
     }
     val pasteFromClipboard: () -> Unit = {
         when (viewModel.pasteApiKeyFromClipboard()) {
             VoiceTypingViewModel.ClipboardPasteResult.SAVED -> {
                 pasteFeedback = ""
-                Toast.makeText(context, "API key saved", Toast.LENGTH_SHORT).show()
+                snack.show("Key saved")
             }
             VoiceTypingViewModel.ClipboardPasteResult.NOT_A_KEY -> {
-                pasteFeedback = "Not a key"
+                pasteFeedback = "What you copied isn't a key. Copy the key again."
             }
             VoiceTypingViewModel.ClipboardPasteResult.EMPTY -> {
-                pasteFeedback = "Clipboard empty"
+                pasteFeedback = "Nothing copied yet."
             }
         }
     }
 
+    val isOnSubPage = showVoicePracticeScreen ||
+        showTelescopePracticeScreen ||
+        showVocabReviewScreen ||
+        showKeepAwakeScreen ||
+        showUsageDetailsScreen ||
+        showDiagnosticsScreen ||
+        showAccountScreen ||
+        showSettingsScreen
+
+    CompositionLocalProvider(LocalRapchaSnack provides snack) {
     Box(modifier = modifier.fillMaxSize()) {
         if (showVoicePracticeScreen) {
             OnboardingSandboxScreen(
                 viewModel = viewModel,
                 isApiKeyReady = apiKeyConfigured && apiKeyErrorReason.isBlank(),
                 onComplete = { showVoicePracticeScreen = false },
-                modifier = modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize()
             )
         } else if (showTelescopePracticeScreen) {
             OnboardingTelescopePracticeScreen(
                 isApiKeyReady = apiKeyConfigured && apiKeyErrorReason.isBlank(),
                 onComplete = { showTelescopePracticeScreen = false },
-                modifier = modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize()
             )
         } else if (showVocabReviewScreen) {
             VocabularyReviewScreen(
@@ -370,23 +406,28 @@ fun VoiceTypingScreen(
                     showVocabReviewScreen = false
                     activeVocabCandidateId = null
                 },
-                modifier = modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().pageIn()
             )
         } else if (showKeepAwakeScreen) {
             KeepAwakeScreen(
                 isOnboarding = false,
                 onBack = { showKeepAwakeScreen = false },
-                onOpenAccessibilityGuide = { showAccessibilityDisclosure = true }
+                onOpenAccessibilityGuide = { showAccessibilityDisclosure = true },
+                modifier = Modifier.fillMaxSize().pageIn()
             )
         } else if (showUsageDetailsScreen) {
             UsageDetailsScreen(
                 onBack = { showUsageDetailsScreen = false },
-                modifier = modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().pageIn()
             )
         } else if (showDiagnosticsScreen) {
             com.princeniithompson.rapcha.ui.screens.DiagnosticsScreen(
                 onBack = { showDiagnosticsScreen = false },
-                modifier = modifier.fillMaxSize()
+                onOpenSimulateSetup = {
+                    showDiagnosticsScreen = false
+                    showOnboardingSimulation = true
+                },
+                modifier = Modifier.fillMaxSize().pageIn()
             )
         } else if (showAccountScreen) {
             AccountScreen(
@@ -401,32 +442,48 @@ fun VoiceTypingScreen(
                     if (trimmed.isEmpty()) {
                         viewModel.setCustomApiKey("")
                         pasteFeedback = ""
-                        Toast.makeText(context, "API key cleared", Toast.LENGTH_SHORT).show()
+                        snack.show("API key removed", KeyIcons.KeyOff, SnackKind.Removed)
                     } else {
                         val valid = ClipboardKeyGuard.extractGeminiKey(trimmed)
                         if (valid != null) {
                             pasteFeedback = ""
                             viewModel.setCustomApiKey(valid)
-                            Toast.makeText(context, "API key saved", Toast.LENGTH_SHORT).show()
                         } else {
-                            pasteFeedback = "Not a key"
+                            pasteFeedback = "This is not an API key. Copy it again."
                         }
                     }
                 },
                 onDisconnectAccount = {
-                    // Stay inside app with orange status dot — never kick user back to Setup.
                     viewModel.clearProvisionedCredentialsForAccountSwitch()
                     pasteFeedback = ""
-                    Toast.makeText(context, "API key cleared", Toast.LENGTH_SHORT).show()
+                    snack.show("API key removed", KeyIcons.KeyOff, SnackKind.Removed)
                 },
                 autoKeyState = autoKeyState,
                 isVerifyingKey = isVerifyingApiKey,
+                isApiKeyVerified = isApiKeyVerified,
                 pasteFeedbackMessage = pasteFeedback,
                 onOpenManualBrowser = openManualBrowser,
                 onStartAutomaticBeta = startAutomaticBeta,
                 onStopAutomaticBeta = { viewModel.stopAutomaticBetaKeyFetch() },
                 onPasteFromClipboard = pasteFromClipboard,
-                modifier = modifier.fillMaxSize()
+                onManualOpened = { viewModel.resetAutomaticBetaState() },
+                onPasteKeyResult = {
+                    when (viewModel.pasteApiKeyFromClipboard()) {
+                        VoiceTypingViewModel.ClipboardPasteResult.SAVED -> KeyTry.Saved
+                        VoiceTypingViewModel.ClipboardPasteResult.NOT_A_KEY -> KeyTry.NotAKey
+                        VoiceTypingViewModel.ClipboardPasteResult.EMPTY -> KeyTry.Empty
+                    }
+                },
+                onTypeKeyResult = { text ->
+                    val key = ClipboardKeyGuard.extractGeminiKey(text)
+                    if (key == null) {
+                        KeyTry.NotAKey
+                    } else {
+                        viewModel.setCustomApiKey(key)
+                        KeyTry.Saved
+                    }
+                },
+                modifier = Modifier.fillMaxSize().pageIn()
             )
         } else if (showSettingsScreen) {
             AppSettingsScreen(
@@ -482,7 +539,7 @@ fun VoiceTypingScreen(
                 onPixelGlowStartAboveKeyboardToggle = { enabled ->
                     viewModel.setPixelGlowStartAboveKeyboard(enabled)
                 },
-                modifier = modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().pageIn()
             )
         } else {
             ModalNavigationDrawer(
@@ -509,11 +566,11 @@ fun VoiceTypingScreen(
                             isAccessibilityConnected = isAccessibilityConnected,
                             onSaveApiKey = { newKey ->
                                 viewModel.setCustomApiKey(newKey)
-                                Toast.makeText(
-                                    context,
-                                    if (newKey.isBlank()) "API key cleared" else "API key saved",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                if (newKey.isBlank()) {
+                                    snack.show("Key removed", Icons.Rounded.KeyOff, SnackKind.Removed)
+                                } else {
+                                    snack.show("Key saved")
+                                }
                             },
                             onAutoGetWithGoogle = openManualBrowser,
                             onOpenWelcomeTour = {
@@ -594,16 +651,17 @@ fun VoiceTypingScreen(
                         )
                     }
                 },
-                modifier = modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize()
             ) {
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
                         LeanBottomNav(
                             selectedTab = selectedTab,
                             onTabSelected = { selectedTabName = it.name }
                         )
                     },
-                    modifier = modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize()
                 ) { innerPadding ->
                     val openMenu: () -> Unit = {
                         scope.launch {
@@ -666,6 +724,16 @@ fun VoiceTypingScreen(
                 }
             }
         }
+
+        RapchaSnackHost(
+            state = snack,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .widthIn(max = AdaptiveContentMaxWidth)
+                .navigationBarsPadding()
+                .padding(bottom = if (isOnSubPage) 24.dp else 96.dp)
+        )
+    }
     }
 
     if (showAccessibilityDisclosure) {
@@ -707,85 +775,32 @@ private fun LeanBottomNav(
                 modifier = Modifier
                     .widthIn(max = AdaptiveContentMaxWidth)
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp, horizontal = 12.dp),
+                    .padding(top = 6.dp, bottom = 8.dp, start = 8.dp, end = 8.dp),
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BottomNavItem(
-                    icon = Icons.Filled.Home,
+                NavCookieItem(
+                    selected = selectedTab == MainScreenTab.HOME,
+                    icon = Icons.Rounded.Home,
                     label = "Home",
-                    isSelected = selectedTab == MainScreenTab.HOME,
                     onClick = { onTabSelected(MainScreenTab.HOME) },
-                    testTag = "nav_tab_home",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.testTag("nav_tab_home")
                 )
-                BottomNavItem(
-                    icon = Icons.Filled.Description,
+                NavCookieItem(
+                    selected = selectedTab == MainScreenTab.DICTIONARY,
+                    icon = Icons.Rounded.MenuBook,
                     label = "Dictionary",
-                    isSelected = selectedTab == MainScreenTab.DICTIONARY,
                     onClick = { onTabSelected(MainScreenTab.DICTIONARY) },
-                    testTag = "nav_tab_dictionary",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.testTag("nav_tab_dictionary")
                 )
-                BottomNavItem(
+                NavCookieItem(
+                    selected = selectedTab == MainScreenTab.MODULES,
                     icon = RapchaIcons.Modules,
                     label = "Modules",
-                    isSelected = selectedTab == MainScreenTab.MODULES,
                     onClick = { onTabSelected(MainScreenTab.MODULES) },
-                    testTag = "nav_tab_modules",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.testTag("nav_tab_modules")
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun BottomNavItem(
-    icon: ImageVector,
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .heightIn(min = 48.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .testTag(testTag)
-    ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    if (isSelected) MaterialTheme.colorScheme.secondaryContainer
-                    else Color.Transparent
-                )
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            color = if (isSelected) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

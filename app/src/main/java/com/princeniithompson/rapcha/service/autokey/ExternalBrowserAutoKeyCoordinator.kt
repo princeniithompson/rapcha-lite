@@ -9,6 +9,7 @@ import com.princeniithompson.rapcha.core.ApiKeyVault
 import com.princeniithompson.rapcha.core.ClipboardKeyGuard
 import com.princeniithompson.rapcha.core.ExternalBrowserLauncher
 import com.princeniithompson.rapcha.service.RapchaAccessibilityService
+import com.princeniithompson.rapcha.ui.expressive.KeyWorkWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,7 +26,9 @@ import kotlinx.coroutines.launch
  *
  * Lifecycle:
  * 1. User taps "Automatic (Beta)" -> opens `https://aistudio.google.com/api-keys` in default browser.
- * 2. Shows compact floating pill with 1–2 word status and an always-on Stop button.
+ * 2. Shows the "Getting your API key" card ([KeyWorkWindow]) with 4 lines and an always-on Stop button.
+ *    While Rapcha taps, the page behind the card is covered so the user cannot interrupt by accident.
+ *    After 2 minutes of work the card asks: wait, or get the key manually.
  * 3. Uses RapchaAccessibilityService live node snapshots to:
  *    - Pause cleanly on Google Sign-In ("Sign in") until AI Studio loads.
  *    - Tap Copy (or Create API key -> Create -> Copy) across Chrome, Opera, Brave, Samsung, Edge, Firefox.
@@ -37,8 +40,16 @@ object ExternalBrowserAutoKeyCoordinator {
 
     private const val TAG = "AutoKeyBeta"
     private const val POLL_INTERVAL_MS = 750L
-    private const val ACTIVE_AUTOMATION_BUDGET_MS = 90_000L
-    private const val HARD_SESSION_CAP_MS = 180_000L
+
+    /** After this much work (sign-in time not counted) the card says "It is taking more than 2 minutes". */
+    private const val SLOW_AFTER_MS = 120_000L
+
+    /** Safety stop for work, and for a sign-in page that nobody finishes. */
+    private const val WORK_CAP_MS = 360_000L
+    private const val SIGN_IN_CAP_MS = 300_000L
+
+    /** Nothing happened for this long: take the cover away, maybe the page needs the user. */
+    private const val COVER_PATIENCE_MS = 20_000L
     private const val CLICK_COOLDOWN_MS = 1_800L
     private const val COPY_SETTLE_DELAY_MS = 450L
 
@@ -51,7 +62,7 @@ object ExternalBrowserAutoKeyCoordinator {
     private var activeJob: Job? = null
 
     @Volatile
-    private var pillOverlay: AutoKeyFloatingPillOverlay? = null
+    private var workWindow: KeyWorkWindow? = null
 
     @Volatile
     private var awaitingForegroundClipCapture = false
@@ -79,18 +90,26 @@ object ExternalBrowserAutoKeyCoordinator {
         cancelInternal()
         awaitingForegroundClipCapture = false
 
-        val overlay = AutoKeyFloatingPillOverlay(appCtx) {
-            stop(AutoKeyPhase.STOPPED)
-        }
-        pillOverlay = overlay
-        overlay.show(AutoKeyPhase.OPENING_BROWSER.pillLabel, isPausedForSignIn = false)
+        val window = KeyWorkWindow(
+            context = appCtx,
+            onStop = {
+                stop(AutoKeyPhase.STOPPED)
+                bringRapchaToForeground(appCtx)
+            },
+            onManual = {
+                stop(AutoKeyPhase.FALLBACK_MANUAL)
+                bringRapchaToForeground(appCtx)
+            }
+        )
+        workWindow = window
+        window.show()
 
         updatePhase(AutoKeyPhase.OPENING_BROWSER, isActive = true)
 
         val launched = ExternalBrowserLauncher.openAiStudioApiKeys(appCtx)
         if (!launched) {
-            overlay.dismiss()
-            pillOverlay = null
+            window.dismiss()
+            workWindow = null
             _state.value = AutoKeySessionUiState(
                 phase = AutoKeyPhase.FALLBACK_MANUAL,
                 pillLabel = AutoKeyPhase.FALLBACK_MANUAL.pillLabel,
@@ -151,6 +170,12 @@ object ExternalBrowserAutoKeyCoordinator {
     private suspend fun runAutomationLoop(appCtx: Context) {
         val startedAt = SystemClock.elapsedRealtime()
         var activeBudgetUsedMs = 0L
+        var signInUsedMs = 0L
+        var nextSlowAt = SLOW_AFTER_MS
+        var lastMoveAt = startedAt
+        var browserMisses = 0
+        var covered = false
+        var coverDrops = 0
         var lastTickAt = startedAt
         var lastClickAt = 0L
         var hasClickedCreateKey = false
@@ -162,15 +187,19 @@ object ExternalBrowserAutoKeyCoordinator {
 
         while (scope.isActive) {
             val now = SystemClock.elapsedRealtime()
-            val totalElapsed = now - startedAt
             val tickDelta = (now - lastTickAt).coerceAtLeast(0L)
             lastTickAt = now
 
-            if (totalElapsed >= HARD_SESSION_CAP_MS || activeBudgetUsedMs >= ACTIVE_AUTOMATION_BUDGET_MS) {
+            if (activeBudgetUsedMs >= WORK_CAP_MS || signInUsedMs >= SIGN_IN_CAP_MS) {
                 Log.w(TAG, "Automatic Beta reached safety timeout; falling back to Manual")
                 stop(AutoKeyPhase.FALLBACK_MANUAL)
                 bringRapchaToForeground(appCtx)
                 return
+            }
+
+            if (activeBudgetUsedMs >= nextSlowAt) {
+                nextSlowAt += SLOW_AFTER_MS
+                workWindow?.showSlow()
             }
 
             val service = RapchaAccessibilityService.instance
@@ -181,28 +210,43 @@ object ExternalBrowserAutoKeyCoordinator {
 
             val dump = service.captureActiveBrowserNodes()
             if (dump == null || !BrowserPageAnalyzer.isSupportedBrowserPackage(dump.packageName)) {
+                // The browser is not in front (Home, a call, "open with"): the user must be able to touch.
+                browserMisses += 1
+                if (covered && browserMisses >= 4) {
+                    covered = false
+                    coverDrops += 1
+                    workWindow?.cover(false)
+                }
                 activeBudgetUsedMs += tickDelta
                 delay(POLL_INTERVAL_MS)
                 continue
             }
+            if (browserMisses > 0) lastMoveAt = now
+            browserMisses = 0
 
             val action = BrowserPageAnalyzer.analyze(
                 nodes = dump.nodes,
                 hasClickedCreateKey = hasClickedCreateKey
             )
 
+            if (action !is BrowserPageAction.Wait) lastMoveAt = now
+            covered = action !is BrowserPageAction.PauseForGoogleSignIn &&
+                now - lastMoveAt < COVER_PATIENCE_MS &&
+                coverDrops < 2
+            workWindow?.cover(covered)
+
             when (action) {
                 is BrowserPageAction.PauseForGoogleSignIn -> {
                     // Do not consume active budget while the user is signing into Google / 2FA.
+                    signInUsedMs += tickDelta
                     updatePhase(AutoKeyPhase.WAITING_FOR_SIGN_IN, isActive = true)
-                    pillOverlay?.updateStatus(AutoKeyPhase.WAITING_FOR_SIGN_IN.pillLabel, isPausedForSignIn = true)
                 }
 
                 is BrowserPageAction.CaptureDirectKey -> {
                     updatePhase(AutoKeyPhase.RETURNING_TO_APP, isActive = true)
-                    pillOverlay?.updateStatus(AutoKeyPhase.RETURNING_TO_APP.pillLabel, isPausedForSignIn = false)
-                    pillOverlay?.dismiss()
-                    pillOverlay = null
+                    workWindow?.finish()
+                    workWindow?.dismiss()
+                    workWindow = null
                     finishWithCapturedKey(appCtx, action.apiKey)
                     bringRapchaToForeground(appCtx)
                     return
@@ -212,7 +256,6 @@ object ExternalBrowserAutoKeyCoordinator {
                     activeBudgetUsedMs += tickDelta
                     if (now - lastClickAt >= CLICK_COOLDOWN_MS && copyClickCount < 2) {
                         updatePhase(AutoKeyPhase.COPYING_KEY, isActive = true)
-                        pillOverlay?.updateStatus(AutoKeyPhase.COPYING_KEY.pillLabel, isPausedForSignIn = false)
                         val clicked = service.clickBrowserNodeByIndex(action.nodeIndex)
                         lastClickAt = SystemClock.elapsedRealtime()
                         if (clicked) {
@@ -220,8 +263,9 @@ object ExternalBrowserAutoKeyCoordinator {
                             delay(COPY_SETTLE_DELAY_MS)
                             awaitingForegroundClipCapture = true
                             updatePhase(AutoKeyPhase.RETURNING_TO_APP, isActive = true)
-                            pillOverlay?.dismiss()
-                            pillOverlay = null
+                            workWindow?.finish()
+                            workWindow?.dismiss()
+                            workWindow = null
                             bringRapchaToForeground(appCtx)
                             return
                         }
@@ -232,7 +276,6 @@ object ExternalBrowserAutoKeyCoordinator {
                     activeBudgetUsedMs += tickDelta
                     if (now - lastClickAt >= CLICK_COOLDOWN_MS) {
                         updatePhase(AutoKeyPhase.SCANNING_PAGE, isActive = true)
-                        pillOverlay?.updateStatus(AutoKeyPhase.SCANNING_PAGE.pillLabel, isPausedForSignIn = false)
                         service.clickBrowserNodeByIndex(action.nodeIndex)
                         lastClickAt = SystemClock.elapsedRealtime()
                     }
@@ -242,7 +285,6 @@ object ExternalBrowserAutoKeyCoordinator {
                     activeBudgetUsedMs += tickDelta
                     if (now - lastClickAt >= CLICK_COOLDOWN_MS && createKeyClickCount < 2) {
                         updatePhase(AutoKeyPhase.CREATING_KEY, isActive = true)
-                        pillOverlay?.updateStatus(AutoKeyPhase.CREATING_KEY.pillLabel, isPausedForSignIn = false)
                         if (service.clickBrowserNodeByIndex(action.nodeIndex)) {
                             hasClickedCreateKey = true
                             createKeyClickCount += 1
@@ -255,7 +297,6 @@ object ExternalBrowserAutoKeyCoordinator {
                     activeBudgetUsedMs += tickDelta
                     if (now - lastClickAt >= CLICK_COOLDOWN_MS) {
                         updatePhase(AutoKeyPhase.CREATING_KEY, isActive = true)
-                        pillOverlay?.updateStatus(AutoKeyPhase.CREATING_KEY.pillLabel, isPausedForSignIn = false)
                         service.clickBrowserNodeByIndex(action.nodeIndex)
                         lastClickAt = SystemClock.elapsedRealtime()
                     }
@@ -265,7 +306,6 @@ object ExternalBrowserAutoKeyCoordinator {
                     activeBudgetUsedMs += tickDelta
                     if (now - lastClickAt >= CLICK_COOLDOWN_MS) {
                         updatePhase(AutoKeyPhase.SCANNING_PAGE, isActive = true)
-                        pillOverlay?.updateStatus(AutoKeyPhase.SCANNING_PAGE.pillLabel, isPausedForSignIn = false)
                         service.clickBrowserNodeByIndex(action.nodeIndex)
                         lastClickAt = SystemClock.elapsedRealtime()
                     }
@@ -275,7 +315,6 @@ object ExternalBrowserAutoKeyCoordinator {
                     activeBudgetUsedMs += tickDelta
                     if (_state.value.phase != AutoKeyPhase.SCANNING_PAGE) {
                         updatePhase(AutoKeyPhase.SCANNING_PAGE, isActive = true)
-                        pillOverlay?.updateStatus(AutoKeyPhase.SCANNING_PAGE.pillLabel, isPausedForSignIn = false)
                     }
                 }
             }
@@ -344,6 +383,7 @@ object ExternalBrowserAutoKeyCoordinator {
     }
 
     private fun updatePhase(phase: AutoKeyPhase, isActive: Boolean) {
+        workWindow?.update(phase)
         _state.value = _state.value.copy(
             phase = phase,
             pillLabel = phase.pillLabel,
@@ -356,8 +396,8 @@ object ExternalBrowserAutoKeyCoordinator {
     private fun cancelInternal() {
         activeJob?.cancel()
         activeJob = null
-        pillOverlay?.dismiss()
-        pillOverlay = null
+        workWindow?.dismiss()
+        workWindow = null
     }
 }
 

@@ -389,15 +389,11 @@ internal fun SimulationManualBrowserDialog(
             }
         },
         confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            com.princeniithompson.rapcha.ui.expressive.FitButtons(gap = 12.dp) {
                 OutlinedButton(
                     onClick = onCancel,
                     shape = CircleShape,
                     modifier = Modifier
-                        .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("setup_sim_browser_cancel_button")
                 ) {
@@ -413,7 +409,6 @@ internal fun SimulationManualBrowserDialog(
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("setup_sim_browser_copy_button")
                 ) {

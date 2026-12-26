@@ -43,7 +43,7 @@ sealed class AudioRecorderState {
  *   off for the session when the device exposes them, so quiet speech is not gated away.
  * - A dedicated thread at THREAD_PRIORITY_URGENT_AUDIO reads the mic (no shared IO pool),
  *   with about one second of AudioRecord buffer so a busy CPU does not overrun it.
- * - Clean 100 ms (3200 byte) packets go to [onChunkReady]. The bytes here are raw;
+ * - Clean 50 ms (1600 byte) packets go to [onChunkReady]. The bytes here are raw;
  *   any gain is applied later on the transmitted copy only.
  * - [stopAndJoin] can keep reading a short tail and then flushes the last partial
  *   packet, so the last word before Complete is not cut.

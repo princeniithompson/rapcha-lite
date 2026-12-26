@@ -872,7 +872,8 @@ class FloatingBubbleService : Service() {
             scope = serviceScope,
             apiKey = apiKey,
             model = selectedModel,
-            smartMode = com.princeniithompson.rapcha.core.SmartModeSetting.isEnabled(this)
+            smartMode = com.princeniithompson.rapcha.core.SmartModeSetting.isEnabled(this),
+            languageHint = com.princeniithompson.rapcha.core.LanguageHintSetting.getSelected(this)
         )
     }
 

@@ -131,7 +131,7 @@ class NoLoginSetupAndAutoKeyTest {
     }
 
     @Test
-    fun `key screen renders Manual, Automatic Beta, Paste, stats, and Clear key dialog`() {
+    fun `key screen renders Automatic Beta, Manual sheet, and Remove API key dialog`() {
         var cleared = false
         val key = "AIzaSyD4k9mNpQrStUvWxYz0123456789AbCdEf"
         composeRule.setContent {
@@ -139,6 +139,7 @@ class NoLoginSetupAndAutoKeyTest {
                 AccountScreen(
                     apiKey = key,
                     apiKeyConfigured = true,
+                    isApiKeyVerified = true,
                     totals = DictationStats.Totals(words = 1234L, seconds = 528L),
                     onBack = {},
                     onSaveApiKey = {},
@@ -149,19 +150,36 @@ class NoLoginSetupAndAutoKeyTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("account_key_badge").assertIsDisplayed()
-        composeRule.onNodeWithTag("api_key_manual_button").assertIsDisplayed()
         composeRule.onNodeWithTag("api_key_auto_beta_button").assertIsDisplayed()
         composeRule.onNodeWithTag("api_key_beta_badge", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("api_key_paste_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("account_stat_words").assertIsDisplayed()
-        composeRule.onNodeWithTag("account_stat_wpm").assertIsDisplayed()
+        composeRule.onNodeWithTag("api_key_manual_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("account_stat_words").assertDoesNotExist()
+        composeRule.onNodeWithTag("account_stat_wpm").assertDoesNotExist()
 
         composeRule.onNodeWithTag("account_sign_out_row").performScrollTo().performClick()
+        composeRule.mainClock.advanceTimeBy(700L)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Clear key?").assertIsDisplayed()
+        composeRule.onNodeWithText("Remove your API key?").assertIsDisplayed()
         composeRule.onNodeWithTag("account_sign_out_confirm_button").performClick()
+        composeRule.mainClock.advanceTimeBy(2200L)
         composeRule.waitForIdle()
         assertTrue(cleared)
+    }
+
+    @Test
+    fun `KeyWorkState goTo never goes back to a smaller number`() {
+        val state = com.princeniithompson.rapcha.ui.expressive.KeyWorkState()
+        assertEquals(0, state.step)
+        state.goTo(2)
+        assertEquals(2, state.step)
+        state.goTo(1)
+        assertEquals(2, state.step)
+        state.goTo(0)
+        assertEquals(2, state.step)
+        state.goTo(5)
+        assertEquals(4, state.step)
+        state.goTo(3)
+        assertEquals(4, state.step)
     }
 
     @Test
@@ -184,8 +202,9 @@ class NoLoginSetupAndAutoKeyTest {
 
         composeRule.onNodeWithTag("settings_voice_practice_row").assertExists()
         composeRule.onNodeWithTag("settings_telescope_practice_row").assertExists()
-        composeRule.onNodeWithTag("settings_usage_row").assertExists()
-        composeRule.onNodeWithTag("settings_simulate_setup_row").assertExists()
+        composeRule.onNodeWithTag("settings_usage_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_simulate_setup_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_diagnostics_row").assertExists()
     }
 
     @Test

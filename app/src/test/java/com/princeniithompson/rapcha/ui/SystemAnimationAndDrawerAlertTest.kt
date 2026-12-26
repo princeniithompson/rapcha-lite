@@ -208,6 +208,8 @@ class SystemAnimationAndDrawerAlertTest {
         composeTestRule.onNodeWithTag("hamburger_alert_badge", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("1", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("hamburger_menu_button").performClick()
+        composeTestRule.mainClock.advanceTimeBy(700L)
+        composeTestRule.waitForIdle()
         assertTrue(clicked)
     }
 

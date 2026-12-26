@@ -1,12 +1,9 @@
 package com.princeniithompson.rapcha.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,26 +12,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Reply
-import androidx.compose.material.icons.filled.Spellcheck
-import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Interests
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.MenuBook
@@ -42,28 +38,23 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Spellcheck
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subject
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.WorkOutline
-import com.princeniithompson.rapcha.data.ToneRepository
-import com.princeniithompson.rapcha.ui.components.AdaptiveDialogMaxWidth
-import com.princeniithompson.rapcha.ui.components.RapchaIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -71,8 +62,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.princeniithompson.rapcha.data.ToneRepository
+import com.princeniithompson.rapcha.ui.components.RapchaIcons
+import com.princeniithompson.rapcha.ui.expressive.RapchaChoice
+import com.princeniithompson.rapcha.ui.expressive.RapchaMotion
+import com.princeniithompson.rapcha.ui.expressive.RapchaSheet
+import com.princeniithompson.rapcha.ui.expressive.RapchaType
+import com.princeniithompson.rapcha.ui.expressive.SquareCookie
+import com.princeniithompson.rapcha.ui.expressive.rememberShortTap
+import com.princeniithompson.rapcha.ui.expressive.shortTap
 
 data class CuratedIconOption(
     val key: String,
@@ -83,12 +81,12 @@ data class CuratedIconOption(
 data class IconAccentDot(
     val key: String,
     val label: String,
-    val color: Color? // null = Dynamic Theme default
+    val color: Color? // null = theme primary
 )
 
 /**
- * Lightweight, zero-asset catalog of native Unicode emojis and curated Material vector icons
- * for custom Tones and Modules.
+ * Lightweight, zero-asset catalog of native Unicode emojis, flags, and curated Material vector icons
+ * for custom Tones, Modules, Languages, and Personas.
  */
 object CuratedIconCatalog {
     val EMOJIS: List<String> = listOf(
@@ -105,12 +103,20 @@ object CuratedIconCatalog {
         "\uD83C\uDF99\uFE0F", "\uD83D\uDDE3\uFE0F", "\uD83C\uDF0D", "\uD83C\uDFC6", "\uD83C\uDFA8", "\uD83C\uDFB5"
     )
 
+    val FLAGS: List<String> = listOf(
+        "🇬🇭", "🇳🇬", "🇰🇪", "🇿🇦", "🇨🇮", "🇸🇳",
+        "🇹🇬", "🇨🇲", "🇪🇬", "🇲🇦", "🇪🇹", "🇹🇿",
+        "🇬🇧", "🇺🇸", "🇫🇷", "🇩🇪", "🇪🇸", "🇮🇹",
+        "🇵🇹", "🇧🇷", "🇳🇱", "🇨🇳", "🇯🇵", "🇰🇷",
+        "🇮🇳", "🇸🇦", "🇹🇷", "🇷🇺", "🇺🇦", "🇯🇲"
+    )
+
     val VECTOR_ICONS: List<CuratedIconOption> = listOf(
         CuratedIconOption("record_voice_over", "Speak", Icons.Rounded.RecordVoiceOver),
         CuratedIconOption("auto_fix", "Modules", RapchaIcons.Modules),
         CuratedIconOption("auto_awesome", "Sparkle", Icons.Rounded.AutoAwesome),
         CuratedIconOption("edit", "Edit", Icons.Rounded.Edit),
-        CuratedIconOption("translate", "Translate", Icons.Filled.Translate),
+        CuratedIconOption("translate", "Translate", Icons.Rounded.Translate),
         CuratedIconOption("chat", "Chat", Icons.Rounded.ChatBubbleOutline),
         CuratedIconOption("work", "Work", Icons.Rounded.WorkOutline),
         CuratedIconOption("favorite", "Heart", Icons.Rounded.Favorite),
@@ -131,7 +137,7 @@ object CuratedIconCatalog {
     )
 
     val ACCENT_DOTS: List<IconAccentDot> = listOf(
-        IconAccentDot("", "Dynamic Theme", null),
+        IconAccentDot("", "Theme", null),
         IconAccentDot("coral", "Coral", Color(0xFFFB7185)),
         IconAccentDot("amber", "Amber", Color(0xFFF59E0B)),
         IconAccentDot("emerald", "Emerald", Color(0xFF10B981)),
@@ -143,8 +149,8 @@ object CuratedIconCatalog {
     private val colorByKey = ACCENT_DOTS.associateBy { it.key }
 
     fun resolveVector(key: String): ImageVector? = when (key) {
-        "spellcheck" -> Icons.Filled.Spellcheck
-        "reply" -> Icons.AutoMirrored.Filled.Reply
+        "spellcheck" -> Icons.Rounded.Spellcheck
+        "reply" -> Icons.AutoMirrored.Rounded.Reply
         else -> vectorByKey[key]?.vector
     }
 
@@ -161,7 +167,7 @@ object CuratedIconCatalog {
 
 /**
  * Renders either a chosen native emoji or a chosen Material vector icon (respecting optional
- * accent tint or Dynamic Theme default). Renders nothing if both are empty.
+ * accent tint or theme default). Renders nothing if both are empty.
  */
 @Composable
 fun ItemBadgeGlyph(
@@ -169,8 +175,8 @@ fun ItemBadgeGlyph(
     iconKey: String,
     iconColorKey: String,
     defaultTint: Color,
-    iconSize: Dp = 16.dp,
-    emojiSize: TextUnit = 15.sp
+    iconSize: Dp = 18.dp,
+    emojiSize: TextUnit = 18.sp
 ) {
     if (iconEmoji.isNotBlank()) {
         Text(
@@ -190,8 +196,10 @@ fun ItemBadgeGlyph(
     }
 }
 
+private enum class PickerTab { EMOJI, FLAGS, ICONS }
+
 /**
- * Lightweight two-tab (Emoji | Icon) picker styled with Material 3 Dynamic Color.
+ * Expressive bottom-sheet picker supporting Emoji, Flags (for Languages), and tinted Icons.
  */
 @Composable
 internal fun IconEmojiPickerDialog(
@@ -201,212 +209,238 @@ internal fun IconEmojiPickerDialog(
     onDismiss: () -> Unit,
     onClear: () -> Unit,
     onSelectEmoji: (String) -> Unit,
-    onSelectIcon: (iconKey: String, colorKey: String) -> Unit
+    onSelectIcon: (iconKey: String, colorKey: String) -> Unit,
+    showFlagsTab: Boolean = false,
+    showIconsTab: Boolean = true
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(if (initialIconKey.isNotEmpty()) 1 else 0) }
+    val tabs = when {
+        showFlagsTab && !showIconsTab -> listOf(PickerTab.FLAGS, PickerTab.EMOJI)
+        showFlagsTab && showIconsTab -> listOf(PickerTab.FLAGS, PickerTab.EMOJI, PickerTab.ICONS)
+        !showFlagsTab && showIconsTab -> listOf(PickerTab.EMOJI, PickerTab.ICONS)
+        else -> listOf(PickerTab.EMOJI)
+    }
+    val initialTab = when {
+        showIconsTab && initialIconKey.isNotEmpty() -> PickerTab.ICONS
+        showFlagsTab && initialEmoji in CuratedIconCatalog.FLAGS -> PickerTab.FLAGS
+        showFlagsTab && initialEmoji.isEmpty() -> PickerTab.FLAGS
+        else -> PickerTab.EMOJI
+    }
+    var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
     var chosenColorKey by rememberSaveable { mutableStateOf(initialColorKey) }
+    val c = MaterialTheme.colorScheme
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-            modifier = Modifier
-                .widthIn(max = AdaptiveDialogMaxWidth)
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .testTag("icon_emoji_picker_dialog")
+    RapchaSheet(
+        onDismiss = onDismiss,
+        scroll = false,
+        modifier = Modifier.testTag("icon_emoji_picker_dialog")
+    ) { close ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(
+            Text(
+                text = "Pick an icon",
+                style = RapchaType.PageTitle,
+                fontSize = 24.sp,
+                color = c.onSurface
+            )
+            val clearTap = rememberShortTap()
+            val clearScale by animateFloatAsState(if (clearTap.down) 0.92f else 1f, RapchaMotion.bounce(350), label = "clr")
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Choose Icon",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(
-                        onClick = onClear,
-                        modifier = Modifier.testTag("icon_picker_clear_button")
-                    ) {
-                        Text(
-                            text = "None / Clear",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    .graphicsLayer {
+                        scaleX = clearScale
+                        scaleY = clearScale
                     }
+                    .heightIn(min = 40.dp)
+                    .background(c.surfaceContainerHigh, RoundedCornerShape(20.dp))
+                    .shortTap(clearTap, after = 60L, onClick = { close { onClear() } })
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("icon_picker_clear_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "None",
+                    style = RapchaType.Button,
+                    fontSize = 15.sp,
+                    color = c.primary
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        if (tabs.size > 1) {
+            RapchaChoice(
+                options = tabs,
+                selected = selectedTab,
+                onSelect = { selectedTab = it },
+                container = c.surfaceContainerHigh,
+                optionModifier = { tab ->
+                    Modifier.testTag(
+                        when (tab) {
+                            PickerTab.EMOJI -> "icon_picker_tab_emoji"
+                            PickerTab.FLAGS -> "icon_picker_tab_flags"
+                            PickerTab.ICONS -> "icon_picker_tab_icon"
+                        }
+                    )
                 }
+            ) { tab, ink ->
+                val icon = when (tab) {
+                    PickerTab.EMOJI -> Icons.Rounded.SentimentSatisfiedAlt
+                    PickerTab.FLAGS -> Icons.Rounded.Flag
+                    PickerTab.ICONS -> Icons.Rounded.Interests
+                }
+                val label = when (tab) {
+                    PickerTab.EMOJI -> "Emoji"
+                    PickerTab.FLAGS -> "Flags"
+                    PickerTab.ICONS -> "Icons"
+                }
+                Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
+                Text(label, style = RapchaType.Button, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = ink, maxLines = 1)
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Two-tab segmented toggle: Emoji | Icon
-                Row(
+        when (selectedTab) {
+            PickerTab.EMOJI, PickerTab.FLAGS -> {
+                val list = if (selectedTab == PickerTab.FLAGS) CuratedIconCatalog.FLAGS else CuratedIconCatalog.EMOJIS
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(6),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .heightIn(max = 310.dp)
                 ) {
-                    PickerTabPill(
-                        label = "Emoji",
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        testTag = "icon_picker_tab_emoji",
-                        modifier = Modifier.weight(1f)
-                    )
-                    PickerTabPill(
-                        label = "Icon",
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        testTag = "icon_picker_tab_icon",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                if (selectedTab == 0) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(6),
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                    ) {
-                        items(CuratedIconCatalog.EMOJIS) { emoji ->
-                            val isSelected = emoji == initialEmoji
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                    )
-                                    .clickable { onSelectEmoji(emoji) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(text = emoji, fontSize = 21.sp)
+                    items(list) { emoji ->
+                        val isSelected = emoji == initialEmoji
+                        val tap = rememberShortTap()
+                        val turn by animateFloatAsState(if (tap.down) -12f else 0f, RapchaMotion.bounce(450), label = "em_t")
+                        val scale by animateFloatAsState(if (tap.down) 0.9f else 1f, RapchaMotion.bounce(450), label = "em_s")
+                        Box(
+                            modifier = Modifier
+                                .height(52.dp)
+                                .shortTap(tap, after = 120L, onClick = { close { onSelectEmoji(emoji) } }),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .graphicsLayer {
+                                            rotationZ = turn
+                                            scaleX = scale
+                                            scaleY = scale
+                                        }
+                                        .background(c.primaryContainer, SquareCookie)
+                                )
                             }
-                        }
-                    }
-                } else {
-                    // Compact row of optional accent color dots (first = Dynamic Theme)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CuratedIconCatalog.ACCENT_DOTS.forEach { dot ->
-                            val dotColor = dot.color ?: MaterialTheme.colorScheme.primary
-                            val isSelected = chosenColorKey == dot.key
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .border(
-                                        width = if (isSelected) 2.5.dp else 1.dp,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                        },
-                                        shape = CircleShape
-                                    )
-                                    .padding(4.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                                    .clickable { chosenColorKey = dot.key }
-                                    .testTag("icon_color_dot_${dot.key.ifEmpty { "dynamic" }}")
+                            Text(
+                                text = emoji,
+                                fontSize = 27.sp,
+                                modifier = Modifier.graphicsLayer {
+                                    rotationZ = turn
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
                             )
                         }
                     }
+                }
+            }
 
-                    val previewTint = CuratedIconCatalog.resolveAccentColor(chosenColorKey)
-                        ?: MaterialTheme.colorScheme.primary
-
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(5),
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                    ) {
-                        items(CuratedIconCatalog.VECTOR_ICONS) { option ->
-                            val isSelected = option.key == initialIconKey
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                                    )
-                                    .clickable { onSelectIcon(option.key, chosenColorKey) }
-                                    .testTag("icon_option_${option.key}"),
-                                contentAlignment = Alignment.Center
-                            ) {
+            PickerTab.ICONS -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CuratedIconCatalog.ACCENT_DOTS.forEach { dot ->
+                        val dotColor = dot.color ?: c.primary
+                        val isSelected = chosenColorKey == dot.key
+                        val tap = rememberShortTap()
+                        val scale by animateFloatAsState(if (tap.down) 0.88f else 1f, RapchaMotion.bounce(350), label = "dot_s")
+                        val checkInk = if (dot.color == null) c.onPrimary else Color.White
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .background(dotColor, SquareCookie)
+                                .shortTap(tap, after = 40L, onClick = { chosenColorKey = dot.key })
+                                .testTag("icon_color_dot_${dot.key.ifEmpty { "dynamic" }}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSelected) {
                                 Icon(
-                                    imageVector = option.vector,
-                                    contentDescription = option.label,
-                                    tint = previewTint,
-                                    modifier = Modifier.size(22.dp)
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = dot.label,
+                                    tint = checkInk,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                     }
                 }
+
+                val previewTint = CuratedIconCatalog.resolveAccentColor(chosenColorKey) ?: c.primary
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(6),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                ) {
+                    items(CuratedIconCatalog.VECTOR_ICONS) { option ->
+                        val isSelected = option.key == initialIconKey
+                        val tap = rememberShortTap()
+                        val turn by animateFloatAsState(if (tap.down) -12f else 0f, RapchaMotion.bounce(450), label = "ic_t")
+                        val scale by animateFloatAsState(if (tap.down) 0.9f else 1f, RapchaMotion.bounce(450), label = "ic_s")
+                        Box(
+                            modifier = Modifier
+                                .height(52.dp)
+                                .shortTap(tap, after = 120L, onClick = { close { onSelectIcon(option.key, chosenColorKey) } })
+                                .testTag("icon_option_${option.key}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .graphicsLayer {
+                                            rotationZ = turn
+                                            scaleX = scale
+                                            scaleY = scale
+                                        }
+                                        .background(c.primaryContainer, SquareCookie)
+                                )
+                            }
+                            Icon(
+                                imageVector = option.vector,
+                                contentDescription = option.label,
+                                tint = previewTint,
+                                modifier = Modifier
+                                    .size(25.dp)
+                                    .graphicsLayer {
+                                        rotationZ = turn
+                                        scaleX = scale
+                                        scaleY = scale
+                                    }
+                            )
+                        }
+                    }
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun PickerTabPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary
-                else Color.Transparent
-            )
-            .clickable(onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-        )
     }
 }

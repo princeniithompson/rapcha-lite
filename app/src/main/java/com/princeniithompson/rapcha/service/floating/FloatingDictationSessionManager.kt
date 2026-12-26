@@ -141,6 +141,8 @@ class FloatingDictationSessionManager(
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var activeApiKey: String = ""
     @Volatile private var activeSmartMode: Boolean = true
+    @Volatile private var activeLanguageHint: com.princeniithompson.rapcha.core.DictationLanguageHint =
+        com.princeniithompson.rapcha.core.DictationLanguageHint.AUTO
 
     private var sessionJob: CompletableJob? = null
     private var durationJob: Job? = null
@@ -319,7 +321,9 @@ class FloatingDictationSessionManager(
         scope: CoroutineScope,
         apiKey: String,
         model: String,
-        smartMode: Boolean
+        smartMode: Boolean,
+        languageHint: com.princeniithompson.rapcha.core.DictationLanguageHint =
+            com.princeniithompson.rapcha.core.DictationLanguageHint.AUTO
     ) {
         if (isRecording) return
         val sessionId = activeSessionId.incrementAndGet()
@@ -349,6 +353,7 @@ class FloatingDictationSessionManager(
         durationSeconds = 0
         activeApiKey = apiKey
         activeSmartMode = smartMode
+        activeLanguageHint = languageHint
         hadReconnectInSession = false
         hadSuccessfulReconnectInSession = false
         failedReconnectUnconfirmedUntilOffset = 0L
@@ -558,7 +563,13 @@ class FloatingDictationSessionManager(
 
         val customVocab = CustomVocabularyRepository.getTopVocabularyForGemini()
         try {
-            client.connect(apiKey = apiKey, model = model, smartMode = smartMode, customVocabulary = customVocab)
+            client.connect(
+                apiKey = apiKey,
+                model = model,
+                smartMode = smartMode,
+                customVocabulary = customVocab,
+                languageCodes = languageHint.toLanguageCodes()
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to connect WebSocket: ${e.message}")
             FloatingBubbleManager.setNetworkProblem(true)
@@ -728,6 +739,7 @@ class FloatingDictationSessionManager(
                 reason = reason,
                 audioSec = audioSec,
                 smartMode = activeSmartMode,
+                languageHint = activeLanguageHint.shortTag,
                 tailMs = 0L,
                 liveMs = 0L,
                 liveTimeoutBudgetMs = 0L,
@@ -986,7 +998,8 @@ class FloatingDictationSessionManager(
                         audioBytes = exported.bytes,
                         mimeType = exported.mimeType,
                         smartMode = activeSmartMode,
-                        customVocabulary = topVocab
+                        customVocabulary = topVocab,
+                        languageCodes = activeLanguageHint.toLanguageCodes()
                     )
                     batchMs = if (batchResult.totalCallMs > 0L) {
                         batchResult.totalCallMs
@@ -1050,7 +1063,8 @@ class FloatingDictationSessionManager(
                             audioBytes = exported.bytes,
                             mimeType = exported.mimeType,
                             smartMode = activeSmartMode,
-                            customVocabulary = topVocab
+                            customVocabulary = topVocab,
+                            languageCodes = activeLanguageHint.toLanguageCodes()
                         )
                         batchMs = if (batchResult.totalCallMs > 0L) {
                             batchResult.totalCallMs
@@ -1277,6 +1291,7 @@ class FloatingDictationSessionManager(
                         reason = reason,
                         audioSec = durationSeconds,
                         smartMode = activeSmartMode,
+                        languageHint = activeLanguageHint.shortTag,
                         tailMs = (afterTailAt - finishStartedAt).coerceAtLeast(0L),
                         liveMs = waitingMs,
                         liveTimeoutBudgetMs = liveTimeoutBudgetMs,

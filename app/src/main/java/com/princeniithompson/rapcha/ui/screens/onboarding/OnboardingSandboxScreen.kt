@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.SentimentSatisfied
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -542,20 +543,30 @@ fun OnboardingSandboxScreen(
                 }
 
                 if (stepStage < 4) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    TextButton(
-                        onClick = {
-                            stopAllRecorders("sandbox_skip")
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            onComplete()
-                        },
+                    var showSkipDialog by rememberSaveable { mutableStateOf(false) }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    com.princeniithompson.rapcha.ui.expressive.RapchaPill(
+                        text = "Skip",
+                        icon = androidx.compose.material.icons.Icons.Rounded.Close,
+                        style = com.princeniithompson.rapcha.ui.expressive.PillStyle.Skip,
+                        onClick = { showSkipDialog = true },
                         modifier = Modifier.testTag("btn_sandbox_skip")
-                    ) {
-                        Text(
-                            text = "Skip practice",
-                            fontSize = 14.sp,
-                            color = OnboardingMutedText
+                    )
+                    if (showSkipDialog) {
+                        com.princeniithompson.rapcha.ui.expressive.AskFirstDialog(
+                            title = "Skip practice?",
+                            line = "You can practice again from Settings.",
+                            yes = "Skip",
+                            no = "Keep going",
+                            icon = androidx.compose.material.icons.Icons.Rounded.Close,
+                            onNo = { showSkipDialog = false },
+                            onYes = {
+                                showSkipDialog = false
+                                stopAllRecorders("sandbox_skip")
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                onComplete()
+                            }
                         )
                     }
                 }

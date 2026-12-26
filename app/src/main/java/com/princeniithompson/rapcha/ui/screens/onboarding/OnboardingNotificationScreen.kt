@@ -54,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.princeniithompson.rapcha.R
+import com.princeniithompson.rapcha.ui.expressive.FitButtons
 import com.princeniithompson.rapcha.ui.theme.EditorialSerifFontFamily
 import com.princeniithompson.rapcha.ui.theme.OnboardingBorderStroke
 import com.princeniithompson.rapcha.ui.theme.OnboardingCreamBackground
@@ -408,18 +409,13 @@ fun OnboardingNotificationScreen(
 
                 if (showRecoveryOptions && (onOpenGoogleBrowser != null || onContinueAnyway != null)) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    FitButtons(gap = 10.dp) {
                         if (onOpenGoogleBrowser != null) {
                             OutlinedButton(
                                 onClick = onOpenGoogleBrowser,
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.2.dp, OnboardingBorderStroke),
                                 modifier = Modifier
-                                    .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("btn_onboarding_open_google")
                             ) {
@@ -437,7 +433,6 @@ fun OnboardingNotificationScreen(
                                 onClick = onContinueAnyway,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("btn_onboarding_continue_anyway")
                             ) {

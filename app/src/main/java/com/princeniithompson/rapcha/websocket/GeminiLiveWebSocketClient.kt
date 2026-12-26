@@ -75,12 +75,28 @@ class GeminiLiveWebSocketClient(
          * The Live setup message for `gemini-3.5-transcribe-live`.
          * Per Google's official transcribe-live docs, this dedicated STT model does not use
          * conversational systemInstruction; configuration goes strictly through
-         * `inputAudioTranscription` (`mode = "SMART"` and `customVocabulary` up to 1,000 terms).
+         * `inputAudioTranscription` (`mode = "SMART"`, `languageCodes`, and `customVocabulary` up to 1,000 terms).
          */
-        fun buildSetupMessage(model: String, smartMode: Boolean, customVocabulary: List<String>): JSONObject {
+        fun buildSetupMessage(
+            model: String,
+            smartMode: Boolean,
+            customVocabulary: List<String>,
+            languageCodes: List<String> = emptyList()
+        ): JSONObject {
             val transcriptionConfig = JSONObject().apply {
                 if (smartMode) {
                     put("mode", "SMART")
+                }
+                val cleanLangCodes = languageCodes
+                    .asSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .toList()
+                if (cleanLangCodes.isNotEmpty()) {
+                    val langArray = org.json.JSONArray()
+                    cleanLangCodes.forEach { langArray.put(it) }
+                    put("languageCodes", langArray)
                 }
                 if (customVocabulary.isNotEmpty()) {
                     val vocabArray = org.json.JSONArray()
@@ -507,6 +523,7 @@ class GeminiLiveWebSocketClient(
 
     private var isSmartMode: Boolean = false
     private var customVocabularyList: List<String> = emptyList()
+    private var languageCodesList: List<String> = emptyList()
     /** v25: light adaptive gain on the transmitted copy of the audio only. */
     private val speechGain = com.princeniithompson.rapcha.audio.SpeechGain()
     @Volatile var endpointTimedOut: Boolean = false
@@ -522,7 +539,8 @@ class GeminiLiveWebSocketClient(
         apiKey: String,
         model: String = DEFAULT_MODEL,
         smartMode: Boolean = false,
-        customVocabulary: List<String> = emptyList()
+        customVocabulary: List<String> = emptyList(),
+        languageCodes: List<String> = emptyList()
     ) {
         val trimmedKey = apiKey.trim()
         if (ApiConfig.isPlaceholder(trimmedKey)) {
@@ -564,6 +582,12 @@ class GeminiLiveWebSocketClient(
         activeModel = resolvedModel
         isSmartMode = smartMode
         customVocabularyList = customVocabulary
+        languageCodesList = languageCodes
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
         hasDisconnected.set(false)
         isExplicitlyClosed.set(false)
         reconnectAttempts.set(0)
@@ -597,11 +621,12 @@ class GeminiLiveWebSocketClient(
         }
 
         val modeLabel = if (isSmartMode) "SMART (filler-cleanup + punctuation)" else "VERBATIM (raw fastest)"
+        val langLabel = if (languageCodesList.isEmpty()) "auto" else languageCodesList.joinToString(",")
         val vocabCount = customVocabularyList.size
         val attemptNum = reconnectAttempts.get()
         if (attemptNum == 0) {
-            Log.i(TAG, "[ConnectionState] CONNECTING: Opening socket to $WS_BASE_URL ($activeModel) [mode=$modeLabel, vocab=$vocabCount, pingInterval=${PING_INTERVAL_SECONDS}s]")
-            onLog(LogLevel.INFO, TAG, "Opening WebSocket connection to $WS_BASE_URL ($activeModel) in $modeLabel mode with $vocabCount custom vocabulary terms (pingInterval=${PING_INTERVAL_SECONDS}s)", null)
+            Log.i(TAG, "[ConnectionState] CONNECTING: Opening socket to $WS_BASE_URL ($activeModel) [mode=$modeLabel, lang=$langLabel, vocab=$vocabCount, pingInterval=${PING_INTERVAL_SECONDS}s]")
+            onLog(LogLevel.INFO, TAG, "Opening WebSocket connection to $WS_BASE_URL ($activeModel) in $modeLabel mode (lang=$langLabel) with $vocabCount custom vocabulary terms (pingInterval=${PING_INTERVAL_SECONDS}s)", null)
         } else {
             Log.i(TAG, "[ConnectionState] RECONNECTING: Attempt $attemptNum/$MAX_RECONNECT_ATTEMPTS to $WS_BASE_URL ($activeModel)...")
             onLog(LogLevel.INFO, TAG, "Reconnecting WebSocket (attempt $attemptNum/$MAX_RECONNECT_ATTEMPTS) to $WS_BASE_URL ($activeModel)...", null)
@@ -1913,7 +1938,7 @@ class GeminiLiveWebSocketClient(
     }
 
     private fun sendSetup(socket: WebSocket) {
-        val setupJson = buildSetupMessage(activeModel, isSmartMode, customVocabularyList)
+        val setupJson = buildSetupMessage(activeModel, isSmartMode, customVocabularyList, languageCodesList)
         val payload = setupJson.toString()
         val sent = socket.send(payload)
         if (sent) {
