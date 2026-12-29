@@ -178,4 +178,143 @@ class FailedDictationRetryTest {
             assertTrue("Report must include audio size 20.0KB", report.contains("size=20.0KB"))
             assertTrue("Report must include measured speed in KB/s", report.contains("KB/s"))
         }
+
+    // ───────────── several failed talks ─────────────
+
+    private fun fail(text: String, app: String? = null): FailedDictationRetryManager.PendingRetryDictation {
+        FailedDictationRetryManager.noteTalkStarted(app)
+        Thread.sleep(3) // two talks never start in the same millisecond
+        val saved = FailedDictationRetryManager.saveFailedAudio(
+            context = context,
+            exported = SessionAudioBackup.ExportedAudio(
+                bytes = text.toByteArray(),
+                mimeType = "audio/mp4",
+                durationMs = 5_000L,
+                pcmBytes = 160_000L
+            ),
+            audioSec = 5,
+            smartMode = true,
+            encodeMs = 1L,
+            waitMs = 0L,
+            rawRmsMean = 700,
+            rawRmsMax = 1800,
+            boostedRmsMean = 2400,
+            boostedRmsMax = 5200,
+            audioSource = "MIC"
+        )
+        assertNotNull(saved)
+        return saved!!
+    }
+
+    private fun waitingIds() = FailedDictationRetryManager.talks.value.map { it.id }
+
+    private fun answerWith(text: String) {
+        GeminiBatchTranscribeClient.httpExecutor = { _, _, _ ->
+            200 to "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"$text\"}]}}]}"
+        }
+        FailedDictationRetryManager.networkAvailabilityProvider = { true }
+        FailedDictationRetryManager.apiKeyProvider = { "test-valid-key-123456" }
+    }
+
+    @Test
+    fun `a new failed talk never deletes the older ones`() {
+        val first = fail("first", "app.notes")
+        val second = fail("second", "app.mail")
+        val third = fail("third", "app.chat")
+
+        assertEquals(listOf(third.id, second.id, first.id), waitingIds())
+        assertEquals(
+            listOf("app.chat", "app.mail", "app.notes"),
+            FailedDictationRetryManager.talks.value.map { it.appPackage }
+        )
+        listOf(first, second, third).forEach { assertTrue(File(it.filePath).exists()) }
+    }
+
+    @Test
+    fun `retry types only the last talk and leaves the others alone`() = runBlocking {
+        val first = fail("first")
+        val second = fail("second")
+        val third = fail("third")
+        answerWith("Third talk.")
+
+        val result = FailedDictationRetryManager.retryPending(context, "pill", showToast = false)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue("Expected success, got $result", result is FailedDictationRetryManager.RetryResult.Success)
+        assertEquals(listOf(second.id, first.id), waitingIds())
+        assertEquals("Third talk.", FailedDictationRetryManager.typed.value[third.id])
+        assertFalse(File(third.filePath).exists())
+        assertTrue(File(first.filePath).exists() && File(second.filePath).exists())
+    }
+
+    @Test
+    fun `an older talk can be picked by itself`() = runBlocking {
+        val first = fail("first")
+        val second = fail("second")
+        answerWith("First talk.")
+
+        FailedDictationRetryManager.retryPending(context, "list", showToast = false, id = first.id, copy = false)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(listOf(second.id), waitingIds())
+        assertEquals("First talk.", FailedDictationRetryManager.typed.value[first.id])
+    }
+
+    @Test
+    fun `the 11th talk pushes out only the oldest`() {
+        val all = (1..11).map { fail("talk $it") }
+
+        assertEquals(FailedDictationRetryManager.MAX_TALKS, waitingIds().size)
+        assertEquals(all.drop(1).map { it.id }.reversed(), waitingIds())
+        assertFalse(File(all.first().filePath).exists())
+    }
+
+    @Test
+    fun `delete removes one talk and its sound file`() {
+        val first = fail("first")
+        val second = fail("second")
+
+        FailedDictationRetryManager.removeTalk(context, first.id)
+
+        assertEquals(listOf(second.id), waitingIds())
+        assertFalse(File(first.filePath).exists())
+        assertTrue(File(second.filePath).exists())
+    }
+
+    @Test
+    fun `talks are still there after the app was closed`() {
+        val first = fail("first")
+        val second = fail("second")
+
+        FailedDictationRetryManager.resetForTest()
+        FailedDictationRetryManager.init(context)
+
+        assertEquals(listOf(second.id, first.id), waitingIds())
+    }
+
+    @Test
+    fun `delete can be undone and the talk goes back to its place`() {
+        val first = fail("first")
+        val second = fail("second")
+        val third = fail("third")
+
+        assertTrue(FailedDictationRetryManager.takeOut(context, second.id))
+        assertEquals(listOf(third.id, first.id), waitingIds())
+        assertTrue("The sound must stay while undo is possible", File(second.filePath).exists())
+
+        FailedDictationRetryManager.putBack(context, second)
+        assertEquals(listOf(third.id, second.id, first.id), waitingIds())
+    }
+
+    @Test
+    fun `without undo the sound is deleted and the talk stays away`() {
+        val first = fail("first")
+
+        FailedDictationRetryManager.takeOut(context, first.id)
+        FailedDictationRetryManager.dropSound(first)
+        FailedDictationRetryManager.putBack(context, first)
+
+        assertTrue(waitingIds().isEmpty())
+        assertFalse(File(first.filePath).exists())
+    }
 }

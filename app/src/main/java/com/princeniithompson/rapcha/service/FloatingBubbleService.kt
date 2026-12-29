@@ -27,6 +27,7 @@ import com.princeniithompson.rapcha.data.DiagnosticType
 import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
 import com.princeniithompson.rapcha.service.floating.DictationAlerts
 import com.princeniithompson.rapcha.service.floating.FailedDictationRetryManager
+import com.princeniithompson.rapcha.service.floating.FailedTalkRunner
 import com.princeniithompson.rapcha.service.floating.FloatingDictationSessionManager
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.FloatingOverlayWindowManager
@@ -844,6 +845,9 @@ class FloatingBubbleService : Service() {
         }
 
         overlayWindowManager.dismissDictationRetryPill()
+        FailedDictationRetryManager.noteTalkStarted(
+            RapchaAccessibilityService.instance?.getActivePackageName()
+        )
         overlayWindowManager.expandToFullSize()
         FloatingBubbleManager.setRecordingState(true)
         overlayWindowManager.expandPanel()
@@ -1157,34 +1161,34 @@ class FloatingBubbleService : Service() {
         pending: FailedDictationRetryManager.PendingRetryDictation
     ) {
         if (!::overlayWindowManager.isInitialized) {
-            FloatingNotificationManager.postDictationRetryNotification(this, pending)
+            FloatingNotificationManager.postDictationRetryNotification(
+                this,
+                FailedDictationRetryManager.talks.value
+            )
             return
         }
-        overlayWindowManager.showDictationRetryPill(
-            pendingId = pending.id,
-            onRetryClicked = { _ ->
-                serviceScope.launch {
-                    overlayWindowManager.setDictationRetryPillRetrying(true)
-                    val result = FailedDictationRetryManager.retryPending(
-                        context = this@FloatingBubbleService,
-                        triggerSource = "pill",
-                        showToast = true
-                    )
-                    if (result !is FailedDictationRetryManager.RetryResult.Success) {
-                        overlayWindowManager.setDictationRetryPillRetrying(false)
-                    }
-                }
-            },
-            onExpired = { expiredId ->
-                val current = FailedDictationRetryManager.pendingRetry.value
-                if (current != null && current.id == expiredId) {
-                    FloatingNotificationManager.postDictationRetryNotification(
-                        this@FloatingBubbleService,
-                        current
-                    )
-                }
-            }
-        )
+        overlayWindowManager.showDictationRetryPill(pending.id)
+    }
+
+    /** An automatic retry worked. Shows Paste, but never in the middle of a new talk. */
+    internal fun showDictationRetryReady(talkId: String) {
+        if (!::overlayWindowManager.isInitialized || isBubbleSessionActive()) return
+        overlayWindowManager.showDictationRetryReady(talkId)
+    }
+
+    /** The Retry button on the notification. Returns false when the box cannot be shown. */
+    internal fun openDictationRetry(): Boolean {
+        val talks = FailedDictationRetryManager.talks.value
+        if (!::overlayWindowManager.isInitialized || talks.isEmpty()) return false
+        if (!android.provider.Settings.canDrawOverlays(this) || isBubbleSessionActive()) return false
+        FloatingNotificationManager.cancelDictationRetryNotification(this)
+        if (talks.size > 1) {
+            overlayWindowManager.showDictationRetryList()
+        } else {
+            overlayWindowManager.showDictationRetryPill(talks.first().id)
+            FailedTalkRunner.retry(this, talks.first().id, "notification", copy = true)
+        }
+        return true
     }
 
     private fun onCancelClicked() {

@@ -1449,7 +1449,15 @@ fun RapchaSheet(
 enum class SnackKind { Good, Removed, Info }
 
 @Immutable
-data class SnackMessage(val text: String, val icon: ImageVector, val kind: SnackKind, val id: Int)
+data class SnackMessage(
+    val text: String,
+    val icon: ImageVector,
+    val kind: SnackKind,
+    val id: Int,
+    /** A button on the message, for example "Undo". */
+    val action: String? = null,
+    val onAction: (() -> Unit)? = null
+)
 
 @Stable
 class RapchaSnackState {
@@ -1457,9 +1465,15 @@ class RapchaSnackState {
         private set
     private var next = 0
 
-    fun show(text: String, icon: ImageVector = Icons.Rounded.Check, kind: SnackKind = SnackKind.Good) {
+    fun show(
+        text: String,
+        icon: ImageVector = Icons.Rounded.Check,
+        kind: SnackKind = SnackKind.Good,
+        action: String? = null,
+        onAction: (() -> Unit)? = null
+    ) {
         next += 1
-        message = SnackMessage(text, icon, kind, next)
+        message = SnackMessage(text, icon, kind, next, action, onAction)
     }
 
     internal fun clear(id: Int) {
@@ -1480,7 +1494,7 @@ fun RapchaSnackHost(state: RapchaSnackState, modifier: Modifier = Modifier) {
     if (now != null) last[0] = now
     LaunchedEffect(now?.id) {
         if (now != null) {
-            delay(2300)
+            delay(if (now.action != null) 6000 else 2300)
             state.clear(now.id)
         }
     }
@@ -1519,7 +1533,36 @@ fun RapchaSnackHost(state: RapchaSnackState, modifier: Modifier = Modifier) {
                 SnackKind.Info -> c.onPrimaryContainer
             }
         )
-        Text(shown.text, style = RapchaType.Soft, fontWeight = FontWeight.Medium, color = c.inverseOnSurface)
+        Text(
+            shown.text,
+            style = RapchaType.Soft,
+            fontWeight = FontWeight.Medium,
+            color = c.inverseOnSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (shown.action != null) {
+            val tap = rememberShortTap()
+            Box(
+                modifier = Modifier
+                    .graphicsLayer {
+                        val s = if (tap.down) 0.94f else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .heightIn(min = 44.dp)
+                    .background(c.inverseOnSurface, RoundedCornerShape(22.dp))
+                    .shortTap(tap, after = 40L) {
+                        if (state.message?.id == shown.id) {
+                            state.clear(shown.id)
+                            shown.onAction?.invoke()
+                        }
+                    }
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(shown.action, style = RapchaType.Button, color = c.inverseSurface, maxLines = 1)
+            }
+        }
     }
 }
 

@@ -959,6 +959,7 @@ class FloatingDictationSessionManager(
             var batchBytes = 0
             var batchUploadedBytes = 0L
             var batchHttpCode = 0
+            var batchErrorName = ""
             var batchAttempts = 0
             var offlineSpeedKBps = -1.0
             var exportedForFallback: SessionAudioBackup.ExportedAudio? = null
@@ -1011,6 +1012,7 @@ class FloatingDictationSessionManager(
                     batchConnectMs = batchResult.connectMs
                     batchUploadedBytes = batchResult.uploadedBytes
                     batchHttpCode = batchResult.lastHttpCode
+                    batchErrorName = batchResult.errorName
                     batchAttempts = batchResult.attempts
                     offlineSpeedKBps = batchResult.uploadSpeedKBps
                     val fallbackText = batchResult.text?.trim().orEmpty()
@@ -1076,6 +1078,7 @@ class FloatingDictationSessionManager(
                         batchConnectMs = batchResult.connectMs
                         batchUploadedBytes = batchResult.uploadedBytes
                         batchHttpCode = batchResult.lastHttpCode
+                        batchErrorName = batchResult.errorName
                         batchAttempts = batchResult.attempts
                         offlineSpeedKBps = batchResult.uploadSpeedKBps
                         val recheckText = batchResult.text?.trim().orEmpty()
@@ -1311,7 +1314,11 @@ class FloatingDictationSessionManager(
                         wsQueueAtEndBytes = wsQueueAtEndBytes,
                         wsQueueAtDoneBytes = wsQueueAtDoneBytes,
                         lastInterimAgeMs = wsLastInterimAgeMs,
-                        postEndFrames = wsPostEndFrames,
+                        postEndFrames = if (batchErrorName.isBlank()) {
+                            wsPostEndFrames
+                        } else {
+                            "$wsPostEndFrames,error=$batchErrorName"
+                        },
                         boostedRmsMean = backupBoostedRmsMean,
                         boostedRmsMax = backupBoostedRmsMax,
                         audioSource = audioSourceAtComplete,

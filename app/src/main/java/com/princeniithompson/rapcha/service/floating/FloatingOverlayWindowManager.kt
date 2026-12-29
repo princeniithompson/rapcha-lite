@@ -2382,48 +2382,42 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
     }
 
-    fun showDictationRetryPill(
-        pendingId: String,
-        onRetryClicked: (pendingId: String) -> Unit,
-        onExpired: (pendingId: String) -> Unit
-    ) {
-        mainHandler.post {
-            dictationRetryPillOverlay?.dismiss()
-            val lp = layoutParams
-            val density = context.resources.displayMetrics.density
-            val fallbackSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
-            val anchor = lp?.let {
-                DictationRetryPillOverlay.BubbleAnchor(
-                    xPx = it.x,
-                    yPx = it.y,
-                    widthPx = if (it.width > 0) it.width else fallbackSize,
-                    heightPx = if (it.height > 0) it.height else fallbackSize,
-                    snappedToRight = dragSnapHandler.isSnappedToRight
-                )
-            }
-            val pill = DictationRetryPillOverlay(
-                context = context,
-                onRetryClicked = onRetryClicked,
-                onExpired = { id ->
-                    dictationRetryPillOverlay = null
-                    onExpired(id)
-                }
-            )
-            dictationRetryPillOverlay = pill
-            pill.show(pendingId = pendingId, anchor = anchor)
-        }
+    /** Where the bubble is right now, so the Retry box can sit next to it. */
+    private fun dictationRetryAnchor(): DictationRetryPillOverlay.BubbleAnchor? {
+        val lp = layoutParams ?: return null
+        val fallbackSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * context.resources.displayMetrics.density).toInt()
+        return DictationRetryPillOverlay.BubbleAnchor(
+            xPx = lp.x,
+            yPx = lp.y,
+            widthPx = if (lp.width > 0) lp.width else fallbackSize,
+            heightPx = if (lp.height > 0) lp.height else fallbackSize,
+            snappedToRight = dragSnapHandler.isSnappedToRight
+        )
     }
 
-    fun setDictationRetryPillRetrying(retrying: Boolean) {
-        mainHandler.post {
-            dictationRetryPillOverlay?.setRetrying(retrying)
-        }
+    private fun dictationRetryBox(): DictationRetryPillOverlay =
+        dictationRetryPillOverlay
+            ?: DictationRetryPillOverlay(context) { dictationRetryAnchor() }.also { dictationRetryPillOverlay = it }
+
+    /** Shows Retry for one failed talk. */
+    fun showDictationRetryPill(talkId: String) {
+        mainHandler.post { dictationRetryBox().showPill(talkId) }
+    }
+
+    /** Shows Paste after an automatic retry worked. */
+    fun showDictationRetryReady(talkId: String) {
+        mainHandler.post { dictationRetryBox().showReady(talkId) }
+    }
+
+    /** Shows every failed talk, so the user can pick one. */
+    fun showDictationRetryList() {
+        mainHandler.post { dictationRetryBox().showList() }
     }
 
     fun dismissDictationRetryPill() {
         mainHandler.post {
+            FailedTalkPlayer.stop()
             dictationRetryPillOverlay?.dismiss()
-            dictationRetryPillOverlay = null
         }
     }
 

@@ -220,7 +220,9 @@ object GeminiBatchTranscribeClient {
         val totalCallMs: Long = 0L,
         val uploadedBytes: Long = 0L,
         val uploadSpeedKBps: Double = -1.0,
-        val connectMs: Long = -1L
+        val connectMs: Long = -1L,
+        /** Name of the network error (for example UnknownHostException), or empty. */
+        val errorName: String = ""
     )
 
     /**
@@ -280,6 +282,7 @@ object GeminiBatchTranscribeClient {
             var lastServerWaitMs = -1L
             var lastUploadedBytes = 0L
             var lastUploadSpeedKBps = -1.0
+            var lastErrorName = ""
 
             for (attempt in 1..MAX_ATTEMPTS) {
                 attemptsRun = attempt
@@ -340,6 +343,7 @@ object GeminiBatchTranscribeClient {
                     lastUploadedBytes = snap.uploadedBytes
                     lastUploadSpeedKBps = snap.uploadSpeedKBps
                     lastCode = 0
+                    lastErrorName = t.javaClass.simpleName
                     Log.w(TAG, "Batch fallback attempt $attempt failed (callTimeout=${timeouts.callSec}s): ${t.javaClass.simpleName}: ${t.message}")
                 }
                 if (attempt < MAX_ATTEMPTS) {
@@ -355,7 +359,8 @@ object GeminiBatchTranscribeClient {
                 totalCallMs = totalCallMs,
                 uploadedBytes = lastUploadedBytes,
                 uploadSpeedKBps = lastUploadSpeedKBps,
-                connectMs = lastConnectMs
+                connectMs = lastConnectMs,
+                errorName = if (lastCode == 0) lastErrorName else ""
             )
         }
     }

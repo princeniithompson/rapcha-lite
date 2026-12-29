@@ -905,7 +905,7 @@ object DictationTelemetryRepository {
             ""
         }
         sb.appendLine(
-            "[Talk #$talkNumber] ${tsFormat.format(Date(e.timestampMs))}$audioAtSegment | v=$versionLabel | ${e.outcome.name} | ${e.reason.name} | " +
+            "${if (e.postEndFrames.startsWith("retry:")) "[Retry]" else "[Talk #$talkNumber]"} ${tsFormat.format(Date(e.timestampMs))}$audioAtSegment | v=$versionLabel | ${e.outcome.name} | ${e.reason.name} | " +
                 "audio=${e.audioSec}s mode=$mode lang=${e.languageHint.ifBlank { "auto" }} src=$srcLabel sock=${e.socketState} reconn=$reconnTotal preview=${if (e.hadPreview) 1 else 0} | " +
                 "$accuracyBlock | $netBlock | $netTalkBlock | $queueBackupBlock | $recheckBlock$netEventsSegment | " +
                 "tail=${e.tailMs}ms live=${e.liveMs}ms(budget=${e.liveTimeoutBudgetMs}ms) enc=${e.encodeMs}ms batch=${e.batchMs}ms total=${e.totalMs}ms | " +

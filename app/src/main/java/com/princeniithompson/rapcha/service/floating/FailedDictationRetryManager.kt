@@ -30,25 +30,39 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Persists audio from a failed dictation (e.g. no internet or socket not ready) until the user
- * retries it through the offline transcription module (`gemini-3.5-transcribe`).
+ * Keeps the audio of failed dictations (no internet, weak signal, socket not ready) until the user
+ * retries them through the offline transcription module (`gemini-3.5-transcribe`).
  *
  * Guarantees:
+ * - Every failed talk is its own item. A new failed talk NEVER deletes an older one.
+ * - Up to [MAX_TALKS] talks are kept, newest first. Only the 11th pushes out the oldest.
  * - Only failed dictations are saved; successful, silent, or cancelled sessions are never stored.
- * - Retrying with no internet shows "No internet", keeps the audio on disk, and uses zero quota.
- * - Retrying with internet sends audio to the offline module, saves the text to history and
- *   clipboard, deletes the saved audio, and clears the Retry pill, notification, and Home card.
+ * - Retrying with no internet keeps the audio on disk and uses zero quota.
+ * - A retry that works saves the text to history, deletes only THAT talk's audio, and leaves the
+ *   other talks alone. Texts are never joined together.
  */
 object FailedDictationRetryManager {
     private const val TAG = "FailedDictationRetry"
     private const val PREFS_NAME = "rapcha_failed_dictation_retry_v1"
     private const val RETRY_DIR_NAME = "failed_dictation_retry"
+
+    /** How many failed talks are kept. The next one pushes out the oldest. */
+    const val MAX_TALKS = 10
+    private const val MAX_TYPED_KEPT = 12
+
+    /** All talks as one JSON list. */
+    private const val KEY_TALKS = "talks_v2"
+    private const val KEY_APP_PACKAGE = "app_package"
+
+    // Old keys (one talk only). They are read once and then removed.
 
     private const val KEY_ID = "id"
     private const val KEY_FILE_PATH = "file_path"
@@ -79,7 +93,9 @@ object FailedDictationRetryManager {
         val boostedRmsMean: Int,
         val boostedRmsMax: Int,
         val audioSource: String,
-        val createdAtMs: Long
+        val createdAtMs: Long,
+        /** The app the user was typing in, for its picture in the list. Null when unknown. */
+        val appPackage: String? = null
     )
 
     sealed class RetryResult {
@@ -96,11 +112,32 @@ object FailedDictationRetryManager {
     private val retryInFlight = AtomicBoolean(false)
     private var prefs: SharedPreferences? = null
 
+    private val _talks = MutableStateFlow<List<PendingRetryDictation>>(emptyList())
+
+    /** Every failed talk that still waits, newest first. */
+    val talks: StateFlow<List<PendingRetryDictation>> = _talks.asStateFlow()
+
     private val _pendingRetry = MutableStateFlow<PendingRetryDictation?>(null)
+
+    /** The newest failed talk, or null. */
     val pendingRetry: StateFlow<PendingRetryDictation?> = _pendingRetry.asStateFlow()
+
+    private val _retryingId = MutableStateFlow<String?>(null)
+
+    /** Id of the talk that is being typed right now, or null. */
+    val retryingId: StateFlow<String?> = _retryingId.asStateFlow()
 
     private val _isRetrying = MutableStateFlow(false)
     val isRetrying: StateFlow<Boolean> = _isRetrying.asStateFlow()
+
+    private val _typed = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Talk id -> text, for talks that were just typed and may still be pasted. Memory only. */
+    val typed: StateFlow<Map<String, String>> = _typed.asStateFlow()
+
+    /** The app that was open when the current talk started. */
+    @Volatile
+    private var talkAppPackage: String? = null
 
     /** Test seam for deterministic offline/online checks in unit tests. */
     internal var networkAvailabilityProvider: ((Context) -> Boolean)? = null
@@ -109,14 +146,15 @@ object FailedDictationRetryManager {
     internal var apiKeyProvider: ((Context) -> String)? = null
 
     fun init(context: Context) {
-        val appContext = context.applicationContext
-        synchronized(lock) {
-            if (prefs == null) {
-                prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            }
-            loadLocked()
-        }
+        synchronized(lock) { ensureLoadedLocked(context.applicationContext) }
     }
+
+    /** Remembers which app is open when a talk starts, so a failed talk can show its picture. */
+    fun noteTalkStarted(appPackage: String?) {
+        talkAppPackage = appPackage?.takeIf { it.isNotBlank() }
+    }
+
+    fun talkById(id: String): PendingRetryDictation? = _talks.value.firstOrNull { it.id == id }
 
     /**
      * Saves the gain-boosted encoded audio from a failed dictation to private app storage and
@@ -137,6 +175,9 @@ object FailedDictationRetryManager {
     ): PendingRetryDictation? {
         if (exported.bytes.isEmpty()) return null
         val appContext = context.applicationContext
+        // Load first: loading also cleans up sound files that belong to no talk, and the new file
+        // must not be there yet when that happens.
+        init(appContext)
         val dir = File(appContext.filesDir, RETRY_DIR_NAME).apply { mkdirs() }
         val id = UUID.randomUUID().toString()
         val ext = if (exported.mimeType == "audio/mp4") "m4a" else "wav"
@@ -158,31 +199,22 @@ object FailedDictationRetryManager {
                 boostedRmsMean = boostedRmsMean,
                 boostedRmsMax = boostedRmsMax,
                 audioSource = audioSource.ifBlank { "MIC" },
-                createdAtMs = System.currentTimeMillis()
+                createdAtMs = System.currentTimeMillis(),
+                appPackage = talkAppPackage
             )
             synchronized(lock) {
-                if (prefs == null) {
-                    prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                }
-                // Remove any older pending audio file so disk usage stays bounded to one clip.
-                _pendingRetry.value?.filePath?.let { oldPath ->
-                    if (oldPath != targetFile.absolutePath) {
-                        runCatching { File(oldPath).delete() }
-                    }
-                }
-                dir.listFiles()?.forEach { file ->
-                    if (file.absolutePath != targetFile.absolutePath) {
-                        runCatching { file.delete() }
-                    }
-                }
-                persistLocked(entry)
-                _pendingRetry.value = entry
+                ensureLoadedLocked(appContext)
+                // The new talk goes on top. Older talks stay. Only what is over the limit goes away.
+                val all = listOf(entry) + _talks.value
+                all.drop(MAX_TALKS).forEach { old -> runCatching { File(old.filePath).delete() } }
+                publishLocked(all.take(MAX_TALKS))
             }
             FloatingNotificationManager.cancelDictationRetryNotification(appContext)
             Log.i(
                 TAG,
-                "Saved failed dictation audio for retry (id=${id.take(8)}, bytes=${exported.bytes.size}, mime=${exported.mimeType}, sec=$audioSec)"
+                "Saved failed dictation audio for retry (id=${id.take(8)}, bytes=${exported.bytes.size}, mime=${exported.mimeType}, sec=$audioSec, waiting=${_talks.value.size})"
             )
+            FailedDictationAutoRetry.onTalkFailed(appContext, id)
             entry
         } catch (t: Throwable) {
             Log.e(TAG, "Failed saving failed dictation audio for retry", t)
@@ -192,22 +224,26 @@ object FailedDictationRetryManager {
     }
 
     /**
-     * Retries the saved failed dictation via the offline batch module.
-     * - No internet: shows "No internet", keeps audio, uses zero quota.
-     * - Internet available: uploads to `gemini-3.5-transcribe`, saves transcript to history and
-     *   clipboard, deletes the saved audio, and clears pill, notification, and Home card.
+     * Retries ONE saved talk via the offline batch module.
+     *
+     * @param id the talk to retry. Null = the newest one.
+     * @param copy also put the text on the clipboard. False for automatic retries and "Retry all",
+     *   because the clipboard only holds the last text.
      */
     suspend fun retryPending(
         context: Context,
         triggerSource: String = "manual",
-        showToast: Boolean = true
+        showToast: Boolean = true,
+        id: String? = null,
+        copy: Boolean = true
     ): RetryResult {
         val appContext = context.applicationContext
         init(appContext)
-        val pending = _pendingRetry.value ?: return RetryResult.NoPending
+        val pending = (if (id == null) _talks.value.firstOrNull() else talkById(id))
+            ?: return RetryResult.NoPending
         val audioFile = File(pending.filePath)
         if (!audioFile.exists() || audioFile.length() <= 0L) {
-            clearPending(appContext)
+            removeTalk(appContext, pending.id)
             return RetryResult.NoPending
         }
 
@@ -252,6 +288,7 @@ object FailedDictationRetryManager {
             }
 
             _isRetrying.value = true
+            _retryingId.value = pending.id
 
             val apiKey = (apiKeyProvider?.invoke(appContext) ?: ApiConfig.resolveApiKey(appContext)).trim()
             if (ApiConfig.isPlaceholder(apiKey)) {
@@ -286,7 +323,7 @@ object FailedDictationRetryManager {
                 runCatching { audioFile.readBytes() }.getOrNull()
             }
             if (audioBytes == null || audioBytes.isEmpty()) {
-                clearPending(appContext)
+                removeTalk(appContext, pending.id)
                 return RetryResult.NoPending
             }
 
@@ -320,6 +357,7 @@ object FailedDictationRetryManager {
                 retryWorked -> "ok"
                 !isNetworkAvailable(appContext) -> "no_internet"
                 batchResult.lastHttpCode > 0 -> "http_${batchResult.lastHttpCode}"
+                batchResult.errorName.isNotBlank() -> "network_error:${batchResult.errorName}"
                 else -> "network_error"
             }
 
@@ -438,36 +476,98 @@ object FailedDictationRetryManager {
             RecentDictations.add(finalText)
             DictationStats.record(appContext, finalText, pending.audioSec)
 
-            // Save to clipboard.
-            copyToClipboard(appContext, finalText)
+            if (copy) copyToClipboard(appContext, finalText)
 
-            // Delete saved audio and clear pill, notification, and Home card.
-            clearPending(appContext)
+            // Show it as typed first, then take only THIS talk away. The other talks stay.
+            rememberTyped(pending.id, finalText)
+            removeTalk(appContext, pending.id)
 
-            if (showToast) {
+            if (showToast && copy) {
                 showShortToast(appContext, "Copied")
             }
             RetryResult.Success(finalText)
         } finally {
             _isRetrying.value = false
+            _retryingId.value = null
             retryInFlight.set(false)
         }
     }
 
-    /** Deletes any stored audio and clears the pill, notification, and Home card state. */
+    /** Deletes one failed talk and its audio. The other talks stay. */
+    fun removeTalk(context: Context, id: String) {
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            ensureLoadedLocked(appContext)
+            val gone = _talks.value.firstOrNull { it.id == id } ?: return
+            runCatching { File(gone.filePath).delete() }
+            publishLocked(_talks.value.filterNot { it.id == id })
+        }
+        FloatingNotificationManager.refreshDictationRetryNotification(appContext, _talks.value)
+    }
+
+    /**
+     * Takes one talk out of the list but keeps its sound, so the user can still undo.
+     * If the app closes before [dropSound], the sound is cleaned up at the next start.
+     */
+    fun takeOut(context: Context, id: String): Boolean {
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            ensureLoadedLocked(appContext)
+            if (_talks.value.none { it.id == id }) return false
+            publishLocked(_talks.value.filterNot { it.id == id })
+        }
+        FloatingNotificationManager.refreshDictationRetryNotification(appContext, _talks.value)
+        return true
+    }
+
+    /** Undo of [takeOut]: the talk goes back to its old place. */
+    fun putBack(context: Context, talk: PendingRetryDictation) {
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            ensureLoadedLocked(appContext)
+            if (_talks.value.any { it.id == talk.id } || !File(talk.filePath).exists()) return
+            val all = (_talks.value + talk).sortedByDescending { it.createdAtMs }
+            all.drop(MAX_TALKS).forEach { old -> runCatching { File(old.filePath).delete() } }
+            publishLocked(all.take(MAX_TALKS))
+        }
+    }
+
+    /** Deletes the sound of a talk that was taken out and is not coming back. */
+    fun dropSound(talk: PendingRetryDictation) {
+        synchronized(lock) {
+            if (_talks.value.none { it.id == talk.id }) runCatching { File(talk.filePath).delete() }
+        }
+    }
+
+    /** Call this after the text was pasted, or when its box is closed. */
+    fun forgetTyped(id: String) {
+        synchronized(lock) { _typed.value = _typed.value - id }
+    }
+
+    private fun rememberTyped(id: String, text: String) {
+        synchronized(lock) {
+            _typed.value = (_typed.value + (id to text)).entries
+                .toList()
+                .takeLast(MAX_TYPED_KEPT)
+                .associate { it.key to it.value }
+        }
+    }
+
+    /** Deletes ALL stored audio and clears the pill, notification, and Home card state. */
     fun clearPending(context: Context) {
         val appContext = context.applicationContext
         synchronized(lock) {
             if (prefs == null) {
                 prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             }
-            _pendingRetry.value?.filePath?.let { runCatching { File(it).delete() } }
             val dir = File(appContext.filesDir, RETRY_DIR_NAME)
             if (dir.exists()) {
                 dir.listFiles()?.forEach { runCatching { it.delete() } }
             }
             prefs?.edit()?.clear()?.apply()
+            _talks.value = emptyList()
             _pendingRetry.value = null
+            _typed.value = emptyMap()
         }
         FloatingNotificationManager.cancelDictationRetryNotification(appContext)
         FloatingBubbleService.instance?.dismissDictationRetryPill()
@@ -545,7 +645,7 @@ object FailedDictationRetryManager {
         }
     }
 
-    private fun copyToClipboard(context: Context, text: String) {
+    internal fun copyToClipboard(context: Context, text: String) {
         val copyAction: () -> Unit = {
             try {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -571,44 +671,100 @@ object FailedDictationRetryManager {
         }
     }
 
-    private fun persistLocked(entry: PendingRetryDictation) {
-        prefs?.edit()
-            ?.putString(KEY_ID, entry.id)
-            ?.putString(KEY_FILE_PATH, entry.filePath)
-            ?.putString(KEY_MIME_TYPE, entry.mimeType)
-            ?.putInt(KEY_AUDIO_BYTES, entry.audioBytes)
-            ?.putInt(KEY_AUDIO_SEC, entry.audioSec)
-            ?.putBoolean(KEY_SMART_MODE, entry.smartMode)
-            ?.putLong(KEY_ENCODE_MS, entry.encodeMs)
-            ?.putLong(KEY_WAIT_MS, entry.waitMs)
-            ?.putInt(KEY_RMS_MEAN, entry.rawRmsMean)
-            ?.putInt(KEY_RMS_MAX, entry.rawRmsMax)
-            ?.putInt(KEY_BOOST_RMS_MEAN, entry.boostedRmsMean)
-            ?.putInt(KEY_BOOST_RMS_MAX, entry.boostedRmsMax)
-            ?.putString(KEY_AUDIO_SOURCE, entry.audioSource)
-            ?.putLong(KEY_CREATED_AT_MS, entry.createdAtMs)
-            ?.apply()
+    /** Saves the list and tells every screen about it. Call only while holding [lock]. */
+    private fun publishLocked(list: List<PendingRetryDictation>) {
+        val array = JSONArray()
+        list.forEach { array.put(toJson(it)) }
+        prefs?.edit()?.putString(KEY_TALKS, array.toString())?.apply()
+        _talks.value = list
+        _pendingRetry.value = list.firstOrNull()
     }
 
-    private fun loadLocked() {
-        val sp = prefs ?: return
+    private fun ensureLoadedLocked(appContext: Context) {
+        if (prefs != null) return
+        val sp = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sp
+        val saved = sp.getString(KEY_TALKS, null)
+        val loaded = if (saved != null) {
+            runCatching {
+                val array = JSONArray(saved)
+                (0 until array.length()).mapNotNull { fromJson(array.getJSONObject(it)) }
+            }.getOrElse {
+                Log.w(TAG, "Could not read the saved talks", it)
+                emptyList()
+            }
+        } else {
+            listOfNotNull(readOldSingleTalk(sp))
+        }
+        val alive = loaded
+            .filter { File(it.filePath).let { f -> f.exists() && f.length() > 0L } }
+            .sortedByDescending { it.createdAtMs }
+            .take(MAX_TALKS)
+
+        // Sound files that belong to no talk only take up space.
+        val keep = alive.map { it.filePath }.toSet()
+        File(appContext.filesDir, RETRY_DIR_NAME).listFiles()?.forEach { file ->
+            if (file.absolutePath !in keep) runCatching { file.delete() }
+        }
+        if (saved == null && sp.contains(KEY_ID)) sp.edit().clear().apply()
+        if (alive.isNotEmpty() || saved != null) {
+            publishLocked(alive)
+        } else {
+            _talks.value = emptyList()
+            _pendingRetry.value = null
+        }
+    }
+
+    private fun toJson(t: PendingRetryDictation): JSONObject = JSONObject()
+        .put(KEY_ID, t.id)
+        .put(KEY_FILE_PATH, t.filePath)
+        .put(KEY_MIME_TYPE, t.mimeType)
+        .put(KEY_AUDIO_BYTES, t.audioBytes)
+        .put(KEY_AUDIO_SEC, t.audioSec)
+        .put(KEY_SMART_MODE, t.smartMode)
+        .put(KEY_ENCODE_MS, t.encodeMs)
+        .put(KEY_WAIT_MS, t.waitMs)
+        .put(KEY_RMS_MEAN, t.rawRmsMean)
+        .put(KEY_RMS_MAX, t.rawRmsMax)
+        .put(KEY_BOOST_RMS_MEAN, t.boostedRmsMean)
+        .put(KEY_BOOST_RMS_MAX, t.boostedRmsMax)
+        .put(KEY_AUDIO_SOURCE, t.audioSource)
+        .put(KEY_CREATED_AT_MS, t.createdAtMs)
+        .put(KEY_APP_PACKAGE, t.appPackage ?: "")
+
+    private fun fromJson(o: JSONObject): PendingRetryDictation? {
+        val id = o.optString(KEY_ID, "")
+        val path = o.optString(KEY_FILE_PATH, "")
+        if (id.isBlank() || path.isBlank()) return null
+        return PendingRetryDictation(
+            id = id,
+            filePath = path,
+            mimeType = o.optString(KEY_MIME_TYPE, "audio/mp4"),
+            audioBytes = o.optInt(KEY_AUDIO_BYTES, 0),
+            audioSec = o.optInt(KEY_AUDIO_SEC, 1).coerceAtLeast(1),
+            smartMode = o.optBoolean(KEY_SMART_MODE, true),
+            encodeMs = o.optLong(KEY_ENCODE_MS, 0L),
+            waitMs = o.optLong(KEY_WAIT_MS, 0L),
+            rawRmsMean = o.optInt(KEY_RMS_MEAN, 0),
+            rawRmsMax = o.optInt(KEY_RMS_MAX, 0),
+            boostedRmsMean = o.optInt(KEY_BOOST_RMS_MEAN, 0),
+            boostedRmsMax = o.optInt(KEY_BOOST_RMS_MAX, 0),
+            audioSource = o.optString(KEY_AUDIO_SOURCE, "MIC"),
+            createdAtMs = o.optLong(KEY_CREATED_AT_MS, 0L),
+            appPackage = o.optString(KEY_APP_PACKAGE, "").ifBlank { null }
+        )
+    }
+
+    /** A talk that the last app version saved must not get lost by the update. */
+    private fun readOldSingleTalk(sp: SharedPreferences): PendingRetryDictation? {
         val id = sp.getString(KEY_ID, null)
         val path = sp.getString(KEY_FILE_PATH, null)
-        if (id.isNullOrBlank() || path.isNullOrBlank()) {
-            _pendingRetry.value = null
-            return
-        }
-        val file = File(path)
-        if (!file.exists() || file.length() <= 0L) {
-            sp.edit().clear().apply()
-            _pendingRetry.value = null
-            return
-        }
-        _pendingRetry.value = PendingRetryDictation(
+        if (id.isNullOrBlank() || path.isNullOrBlank()) return null
+        return PendingRetryDictation(
             id = id,
             filePath = path,
             mimeType = sp.getString(KEY_MIME_TYPE, "audio/mp4") ?: "audio/mp4",
-            audioBytes = sp.getInt(KEY_AUDIO_BYTES, file.length().toInt()),
+            audioBytes = sp.getInt(KEY_AUDIO_BYTES, 0),
             audioSec = sp.getInt(KEY_AUDIO_SEC, 1).coerceAtLeast(1),
             smartMode = sp.getBoolean(KEY_SMART_MODE, true),
             encodeMs = sp.getLong(KEY_ENCODE_MS, 0L),
@@ -625,10 +781,15 @@ object FailedDictationRetryManager {
     internal fun resetForTest() {
         networkAvailabilityProvider = null
         apiKeyProvider = null
+        talkAppPackage = null
         retryInFlight.set(false)
         _isRetrying.value = false
+        _retryingId.value = null
+        FailedDictationAutoRetry.stop()
         synchronized(lock) {
+            _talks.value = emptyList()
             _pendingRetry.value = null
+            _typed.value = emptyMap()
             prefs = null
         }
     }

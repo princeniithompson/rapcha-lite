@@ -369,19 +369,25 @@ object FloatingNotificationManager {
     }
 
     /**
-     * Posts a compact notification with a one-tap Retry action after the 8-second floating Retry
-     * pill hides. Kept until retry succeeds (cleared by [cancelDictationRetryNotification]).
+     * Tells the user how many failed talks wait. Posted when the Retry box goes away without a tap.
+     * The Retry button retries one talk, or opens the list when more talks wait. A tap on the
+     * notification itself opens Home.
      */
     fun postDictationRetryNotification(
         context: Context,
-        pending: FailedDictationRetryManager.PendingRetryDictation
+        talks: List<FailedDictationRetryManager.PendingRetryDictation>,
+        quiet: Boolean = false
     ) {
+        if (talks.isEmpty()) {
+            cancelDictationRetryNotification(context)
+            return
+        }
         if (!canPostNotifications(context)) return
         createChannel(context)
         try {
             val retryIntent = Intent(context, DictationRetryNotificationReceiver::class.java).apply {
                 action = DictationRetryNotificationReceiver.ACTION_RETRY_FAILED_DICTATION
-                putExtra(EXTRA_RETRY_ID, pending.id)
+                putExtra(EXTRA_RETRY_ID, talks.first().id)
             }
             val retryPending = PendingIntent.getBroadcast(
                 context,
@@ -389,13 +395,21 @@ object FloatingNotificationManager {
                 retryIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
+            val openHome = PendingIntent.getActivity(
+                context,
+                DICTATION_RETRY_NOTIFICATION_ID,
+                Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
 
             val notification = NotificationCompat.Builder(context, DICTATION_RETRY_CHANNEL_ID)
-                .setContentTitle("Dictation failed")
-                .setContentText("${pending.audioSec}s audio saved")
+                .setContentTitle(if (talks.size == 1) "1 talk saved" else "${talks.size} talks saved")
+                .setContentText("Tap Retry to type it")
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentIntent(retryPending)
+                .setContentIntent(openHome)
                 .setAutoCancel(false)
+                .setOnlyAlertOnce(quiet)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .addAction(0, "Retry", retryPending)
@@ -406,6 +420,22 @@ object FloatingNotificationManager {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to post dictation retry notification", t)
         }
+    }
+
+    /** Keeps the number right after a talk was typed or deleted. Never shows a new notification. */
+    fun refreshDictationRetryNotification(
+        context: Context,
+        talks: List<FailedDictationRetryManager.PendingRetryDictation>
+    ) {
+        if (talks.isEmpty()) {
+            cancelDictationRetryNotification(context)
+            return
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val visible = runCatching {
+            nm.activeNotifications.any { it.id == DICTATION_RETRY_NOTIFICATION_ID }
+        }.getOrDefault(false)
+        if (visible) postDictationRetryNotification(context, talks, quiet = true)
     }
 
     fun cancelDictationRetryNotification(context: Context) {

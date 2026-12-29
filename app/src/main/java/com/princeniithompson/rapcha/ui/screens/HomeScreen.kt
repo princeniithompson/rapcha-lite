@@ -36,16 +36,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.KeyOff
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -56,7 +53,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -104,6 +100,7 @@ import com.princeniithompson.rapcha.ui.components.overlay.rememberDynamicAuroraP
 import com.princeniithompson.rapcha.ui.expressive.AskFirstDialog
 import com.princeniithompson.rapcha.ui.expressive.Cookie12Soft
 import com.princeniithompson.rapcha.ui.expressive.CookieIcon
+import com.princeniithompson.rapcha.ui.expressive.FailedTalksCard
 import com.princeniithompson.rapcha.ui.expressive.FitButtons
 import com.princeniithompson.rapcha.ui.expressive.FitPreview
 import com.princeniithompson.rapcha.ui.expressive.FixPill
@@ -116,6 +113,8 @@ import com.princeniithompson.rapcha.ui.expressive.RapchaMotion
 import com.princeniithompson.rapcha.ui.expressive.RapchaPill
 import com.princeniithompson.rapcha.ui.expressive.RapchaRow
 import com.princeniithompson.rapcha.ui.expressive.RapchaType
+import com.princeniithompson.rapcha.ui.expressive.ResumeButton
+import com.princeniithompson.rapcha.ui.expressive.rememberHomeResume
 import com.princeniithompson.rapcha.ui.expressive.SnackKind
 import com.princeniithompson.rapcha.ui.expressive.SpeedCard
 import com.princeniithompson.rapcha.ui.expressive.SquareCookie
@@ -125,7 +124,6 @@ import com.princeniithompson.rapcha.ui.expressive.rapchaTones
 import com.princeniithompson.rapcha.ui.expressive.rememberHomeCardsState
 import com.princeniithompson.rapcha.ui.expressive.rememberLongAction
 import com.princeniithompson.rapcha.ui.expressive.rememberShortTap
-import com.princeniithompson.rapcha.ui.expressive.shakeOn
 import com.princeniithompson.rapcha.ui.expressive.shortTap
 import com.princeniithompson.rapcha.ui.expressive.tick
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
@@ -159,17 +157,8 @@ fun HomeScreen(
     val snack = LocalRapchaSnack.current
     val scheme = MaterialTheme.colorScheme
     val tones = rapchaTones()
-    val coroutineScope = rememberCoroutineScope()
     val groupedHistory = remember(recentItems) { recentItems.groupBy { it.dateHeader() } }
     val pendingCandidates by CustomVocabularyRepository.pendingCandidates.collectAsState()
-    val pendingRetry by FailedDictationRetryManager.pendingRetry.collectAsState()
-    val isRetryingDictation by FailedDictationRetryManager.isRetrying.collectAsState()
-
-    var retrySuccessSnapshot by remember {
-        mutableStateOf<FailedDictationRetryManager.PendingRetryDictation?>(null)
-    }
-    var retryWrong by remember { mutableIntStateOf(0) }
-    val retryDone = rememberLongAction()
 
     var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     val pendingDeleteItem = remember(pendingDeleteId, recentItems) {
@@ -181,7 +170,39 @@ fun HomeScreen(
     }
 
     val listState = rememberLazyListState()
-    val displayRetryClip = pendingRetry ?: retrySuccessSnapshot
+    val alertKinds = buildList {
+        if (apiKeyMissingOrInvalid) add("api_key")
+        if (keepAwakeNeedsFix) add("keep_awake")
+    }
+    val firstPending = pendingCandidates.firstOrNull()
+
+    // The keys of the list below, in the same order. Resume uses it to find the user's place again.
+    val listOrder = remember(alertKinds, firstPending?.id, groupedHistory) {
+        buildList<Any> {
+            add("home_failed_talks")
+            if (alertKinds.isNotEmpty()) add("home_alerts_group")
+            add("home_carousel_section")
+            if (firstPending != null) add("pending_vocab_${firstPending.id}")
+            if (groupedHistory.isEmpty()) add("home_empty_state")
+            groupedHistory.forEach { (dateHeader, itemsInGroup) ->
+                add("header_$dateHeader")
+                itemsInGroup.forEach { add(it.id) }
+            }
+        }
+    }
+    val failedTalks by FailedDictationRetryManager.talks.collectAsState()
+    val resume = rememberHomeResume(
+        list = listState,
+        order = listOrder,
+        topPart = "home_carousel_section",
+        hasFailedTalks = failedTalks.isNotEmpty()
+    )
+    val resumeScope = rememberCoroutineScope()
+    val resumeLift by animateDpAsState(
+        if (snack.message != null) 84.dp else 16.dp,
+        RapchaMotion.smooth(260),
+        label = "resume_lift"
+    )
 
     Box(
         modifier = modifier
@@ -207,10 +228,9 @@ fun HomeScreen(
                     .testTag("home_list"),
                 contentPadding = PaddingValues(bottom = 96.dp)
             ) {
-                val alertKinds = buildList {
-                    if (apiKeyMissingOrInvalid) add("api_key")
-                    if (keepAwakeNeedsFix) add("keep_awake")
-                    if (displayRetryClip != null) add("retry")
+                // Failed talks are always first. The card shows nothing when there are none.
+                item(key = "home_failed_talks") {
+                    FailedTalksCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 }
 
                 if (alertKinds.isNotEmpty()) {
@@ -264,73 +284,6 @@ fun HomeScreen(
                                             }
                                         )
                                     }
-                                    "retry" -> {
-                                        val failedClip = displayRetryClip ?: return@forEachIndexed
-                                        RapchaRow(
-                                            icon = null,
-                                            title = "Failed dictation",
-                                            line = "${failedClip.audioSec}s",
-                                            index = idx,
-                                            count = alertKinds.size,
-                                            leading = {
-                                                LongCookie(
-                                                    action = retryDone,
-                                                    icon = Icons.Rounded.CloudOff,
-                                                    size = 44.dp,
-                                                    iconSize = 22.dp,
-                                                    shape = SquareCookie,
-                                                    container = scheme.errorContainer,
-                                                    content = scheme.error
-                                                )
-                                            },
-                                            modifier = Modifier
-                                                .shakeOn(retryWrong)
-                                                .testTag("home_retry_dictation_card"),
-                                            trailing = {
-                                                FixPill(
-                                                    text = if (isRetryingDictation) "Typing" else "Retry",
-                                                    icon = Icons.Rounded.Refresh,
-                                                    danger = true,
-                                                    busy = isRetryingDictation,
-                                                    onClick = {
-                                                        if (!isRetryingDictation && retryDone.phase == LongPhase.Rest) {
-                                                            coroutineScope.launch {
-                                                                val result = FailedDictationRetryManager.retryPending(
-                                                                    context = context,
-                                                                    triggerSource = "home",
-                                                                    showToast = false
-                                                                )
-                                                                when (result) {
-                                                                    is FailedDictationRetryManager.RetryResult.Success -> {
-                                                                        retrySuccessSnapshot = failedClip
-                                                                        retryDone.play(success = true) {
-                                                                            retrySuccessSnapshot = null
-                                                                            retryDone.reset()
-                                                                            snack.show("Typed")
-                                                                        }
-                                                                    }
-                                                                    FailedDictationRetryManager.RetryResult.NoInternet -> {
-                                                                        retryWrong++
-                                                                        snack.show("No internet", Icons.Rounded.CloudOff, SnackKind.Removed)
-                                                                    }
-                                                                    FailedDictationRetryManager.RetryResult.MissingApiKey -> {
-                                                                        retryWrong++
-                                                                        snack.show("No key", Icons.Rounded.KeyOff, SnackKind.Removed)
-                                                                    }
-                                                                    is FailedDictationRetryManager.RetryResult.Failed -> {
-                                                                        retryWrong++
-                                                                        snack.show("Retry failed", Icons.Rounded.CloudOff, SnackKind.Removed)
-                                                                    }
-                                                                    else -> Unit
-                                                                }
-                                                            }
-                                                        }
-                                                    },
-                                                    modifier = Modifier.testTag("home_retry_dictation_button")
-                                                )
-                                            }
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -351,7 +304,6 @@ fun HomeScreen(
                 }
 
                 // Pending Voice-First Learning Card (H9)
-                val firstPending = pendingCandidates.firstOrNull()
                 if (firstPending != null) {
                     item(key = "pending_vocab_${firstPending.id}") {
                         PendingCandidateCard(
@@ -449,6 +401,15 @@ fun HomeScreen(
                 }
             }
         }
+
+        ResumeButton(
+            visible = resume.visible,
+            onClick = { resumeScope.launch { resume.goBack() } },
+            // In the corner, so it never covers the page dots or the "Today" title.
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = resumeLift)
+        )
     }
 
     pendingDeleteItem?.let { item ->
