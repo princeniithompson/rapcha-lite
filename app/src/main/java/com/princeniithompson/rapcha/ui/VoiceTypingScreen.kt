@@ -23,7 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyOff
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material.icons.rounded.WarningAmber
 import com.princeniithompson.rapcha.ui.components.RapchaIcons
 import com.princeniithompson.rapcha.ui.expressive.KeyIcons
@@ -239,6 +241,18 @@ fun VoiceTypingScreen(
                 showAccessibilityDisclosure = true
                 onOpenDestinationConsumed()
             }
+            com.princeniithompson.rapcha.kitchen.KitchenLink.DEST_NEWS -> {
+                showKeepAwakeScreen = false
+                showAccountScreen = false
+                showSettingsScreen = false
+                showUsageDetailsScreen = false
+                showDiagnosticsScreen = false
+                showVocabReviewScreen = false
+                showVoicePracticeScreen = false
+                showTelescopePracticeScreen = false
+                selectedTabName = MainScreenTab.HOME.name
+                onOpenDestinationConsumed()
+            }
             FloatingNotificationManager.DEST_VOCAB_REVIEW -> {
                 activeVocabCandidateId = vocabCandidateId
                 showVocabReviewScreen = true
@@ -311,6 +325,21 @@ fun VoiceTypingScreen(
                 showOnboardingManual = false
                 showOnboardingSimulation = false
             }
+        )
+        return
+    }
+
+    // The question of the Kitchen comes one time, after the setup or after an update.
+    val kitchen by com.princeniithompson.rapcha.kitchen.KitchenLink.state.collectAsState()
+    var askKitchenLater by rememberSaveable { mutableStateOf(false) }
+    if (kitchen.ready && kitchen.choice == com.princeniithompson.rapcha.kitchen.KitchenChoice.NotAsked && !askKitchenLater) {
+        com.princeniithompson.rapcha.kitchen.HelpImprovePage(
+            onAnswer = { yes ->
+                com.princeniithompson.rapcha.kitchen.KitchenLink.choose(context.applicationContext, yes)
+                if (yes) snack.show("Thank you", Icons.Rounded.VolunteerActivism)
+                else snack.show("Nothing is sent", Icons.Rounded.Lock, SnackKind.Info)
+            },
+            onLater = { askKitchenLater = true }
         )
         return
     }

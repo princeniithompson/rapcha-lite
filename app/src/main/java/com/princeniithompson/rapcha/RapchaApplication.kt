@@ -8,12 +8,14 @@ class RapchaApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.princeniithompson.rapcha.kitchen.KitchenHealth.watch(this)
         com.princeniithompson.rapcha.core.ApiKeyVault.init(this)
         com.princeniithompson.rapcha.data.ApiUsageRepository.init(this)
         com.princeniithompson.rapcha.data.UserProfileRepository.init(this)
         com.princeniithompson.rapcha.data.ReplyPersonaRepository.init(this)
         com.princeniithompson.rapcha.diagnostics.DictationTelemetryRepository.init(this)
         com.princeniithompson.rapcha.diagnostics.AccuracyAudioVault.init(this)
+        com.princeniithompson.rapcha.kitchen.KitchenLink.start(this)
         ensureBackgroundInit(this)
         if (com.princeniithompson.rapcha.service.FloatingBubbleManager.isBubbleEnabledSync(this) &&
             com.princeniithompson.rapcha.service.FloatingBubbleService.instance == null &&

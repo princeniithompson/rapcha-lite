@@ -119,6 +119,12 @@ class MainActivity : ComponentActivity() {
         FloatingBubbleManager.ensureBubbleRunningAndPromoted(this, source = "user_resume")
         viewModel.refreshPermissions()
         viewModel.onForegroundResumed()
+        com.princeniithompson.rapcha.kitchen.KitchenLink.onAppOpened(applicationContext)
+    }
+
+    override fun onPause() {
+        com.princeniithompson.rapcha.kitchen.KitchenLink.onAppClosed()
+        super.onPause()
     }
 
     private fun consumeIntentExtras(intent: Intent?) {

@@ -89,6 +89,7 @@ object ScreensCommon {
         OnboardingRepository.init(ctx)
         if (completeOnboarding) {
             OnboardingRepository.completeOnboarding()
+            com.princeniithompson.rapcha.kitchen.KitchenLink.choose(ctx, false)
         } else {
             OnboardingRepository.resetOnboarding()
         }

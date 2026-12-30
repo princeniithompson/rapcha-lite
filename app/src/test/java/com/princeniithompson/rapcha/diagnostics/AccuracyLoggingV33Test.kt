@@ -40,9 +40,9 @@ class AccuracyLoggingV33Test {
     }
 
     @Test
-    fun versionBumpedToLean33() {
-        assertEquals(33, BuildConfig.VERSION_CODE)
-        assertEquals("lean-33", BuildConfig.VERSION_NAME)
+    fun versionIsLean34() {
+        assertEquals(34, BuildConfig.VERSION_CODE)
+        assertEquals("lean-34", BuildConfig.VERSION_NAME)
     }
 
     @Test

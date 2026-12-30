@@ -111,7 +111,8 @@ class HomeResumeState internal constructor(
             return
         }
         FailedDictationRetryManager.init(app)
-        if (FailedDictationRetryManager.talks.value.isEmpty()) return
+        val newsWaits = com.princeniithompson.rapcha.kitchen.KitchenLink.state.value.news.isNotEmpty()
+        if (FailedDictationRetryManager.talks.value.isEmpty() && !newsWaits) return
         place = HomePlaceStore.load(app)
         list.requestScrollToItem(0)
     }

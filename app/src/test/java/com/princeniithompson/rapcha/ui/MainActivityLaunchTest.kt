@@ -33,6 +33,7 @@ class MainActivityLaunchTest {
         // Verify MainActivity starts cleanly (including onboarding if fresh) and transitions to Home + Drawer.
         rule.runOnIdle {
             OnboardingRepository.completeOnboarding()
+            com.princeniithompson.rapcha.kitchen.KitchenLink.choose(rule.activity, false)
         }
         rule.waitForIdle()
         assertFalse(ThemeRepository.isDarkTheme.value)
@@ -78,6 +79,7 @@ class MainActivityLaunchTest {
     fun hamburgerDrawer_showsStandaloneUsageLines_andOpensUsageAccountAndSettingsScreens() {
         rule.runOnIdle {
             OnboardingRepository.completeOnboarding()
+            com.princeniithompson.rapcha.kitchen.KitchenLink.choose(rule.activity, false)
         }
         rule.waitForIdle()
 

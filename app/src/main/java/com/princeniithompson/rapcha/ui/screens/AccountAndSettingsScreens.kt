@@ -744,18 +744,19 @@ fun AppSettingsScreen(
                     }
                 }
 
-                // 6. Help (Diagnostics + Run setup again)
+                // 6. Help (Help improve + Diagnostics + Run setup again)
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     SettingsGroupHeading(
                         title = "Help",
                         modifier = Modifier.padding(bottom = 7.dp)
                     )
+                    com.princeniithompson.rapcha.kitchen.HelpImproveRow(index = 0, count = 3)
                     RapchaRow(
                         icon = Icons.Rounded.MonitorHeart,
                         title = "Diagnostics",
                         line = "Logs and voice clips",
-                        index = 0,
-                        count = 2,
+                        index = 1,
+                        count = 3,
                         onClick = onOpenDiagnostics,
                         trailing = {
                             Icon(
@@ -771,8 +772,8 @@ fun AppSettingsScreen(
                         icon = Icons.Rounded.Refresh,
                         title = "Run setup again",
                         line = "Play the welcome steps again",
-                        index = 1,
-                        count = 2,
+                        index = 2,
+                        count = 3,
                         onClick = onOpenWelcomeTour,
                         trailing = {
                             Icon(

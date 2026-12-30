@@ -169,6 +169,7 @@ fun HomeScreen(
         FailedDictationRetryManager.init(context)
     }
 
+    val newsWaits = com.princeniithompson.rapcha.kitchen.KitchenLink.state.collectAsState().value.news.isNotEmpty()
     val listState = rememberLazyListState()
     val alertKinds = buildList {
         if (apiKeyMissingOrInvalid) add("api_key")
@@ -180,6 +181,7 @@ fun HomeScreen(
     val listOrder = remember(alertKinds, firstPending?.id, groupedHistory) {
         buildList<Any> {
             add("home_failed_talks")
+            add("home_news")
             if (alertKinds.isNotEmpty()) add("home_alerts_group")
             add("home_carousel_section")
             if (firstPending != null) add("pending_vocab_${firstPending.id}")
@@ -195,7 +197,7 @@ fun HomeScreen(
         list = listState,
         order = listOrder,
         topPart = "home_carousel_section",
-        hasFailedTalks = failedTalks.isNotEmpty()
+        hasFailedTalks = failedTalks.isNotEmpty() || newsWaits
     )
     val resumeScope = rememberCoroutineScope()
     val resumeLift by animateDpAsState(
@@ -231,6 +233,11 @@ fun HomeScreen(
                 // Failed talks are always first. The card shows nothing when there are none.
                 item(key = "home_failed_talks") {
                     FailedTalksCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+
+                // News from the Kitchen. It waits until the person taps OK. Shows nothing when there is none.
+                item(key = "home_news") {
+                    com.princeniithompson.rapcha.kitchen.NewsCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 }
 
                 if (alertKinds.isNotEmpty()) {
