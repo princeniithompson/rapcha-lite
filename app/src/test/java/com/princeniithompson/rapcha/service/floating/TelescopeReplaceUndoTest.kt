@@ -107,14 +107,16 @@ class TelescopeReplaceUndoTest {
     }
 
     @Test
-    fun telescopeReplaceAndUndo_restoresOriginalTextAndCopiesNewVersionToClipboard() = runBlocking {
+    fun undoBringsTheOldTextBack_redoBringsTheAnswerBack_andTheClipboardStaysAsItIs() = runBlocking {
         var notifiedSnapshot: TelescopeReplaceUndoManager.UndoSnapshot? = null
         var cancelledCount = 0
         var copiedClipboardText: String? = null
         var restoredOriginal: String? = null
         var restoredExpectedPkg: String? = null
+        var field = "Meet me at 7"
 
         TelescopeReplaceUndoManager.replaceExecutor = { newText ->
+            field = newText
             RapchaAccessibilityService.TelescopeReplaceResult.Replaced(
                 originalText = "Meet me at 7",
                 injectedText = newText,
@@ -124,7 +126,9 @@ class TelescopeReplaceUndoTest {
         TelescopeReplaceUndoManager.restoreExecutor = { original, pkg ->
             restoredOriginal = original
             restoredExpectedPkg = pkg
-            RapchaAccessibilityService.TelescopeRestoreResult.Restored
+            val inTheField = field
+            field = original
+            RapchaAccessibilityService.TelescopeRestoreResult.Restored(inTheField)
         }
         TelescopeReplaceUndoManager.clipboardWriter = { _, text ->
             copiedClipboardText = text
@@ -142,22 +146,35 @@ class TelescopeReplaceUndoTest {
         assertEquals(romantic, notifiedSnapshot?.injectedText)
         assertEquals("com.whatsapp", notifiedSnapshot?.targetPackage)
 
-        // Tap Undo -> restores original text and moves romantic rewrite to clipboard
-        val undoOutcome = TelescopeReplaceUndoManager.undoReplacement(context, notifiedSnapshot!!.id)
-        assertTrue(undoOutcome is TelescopeReplaceUndoManager.TelescopeUndoOutcome.RestoredAndCopiedNew)
+        // Undo: the old text is back, and Redo is offered.
+        val undone = TelescopeReplaceUndoManager.undoReplacement(context, notifiedSnapshot!!.id)
+        assertTrue(undone is TelescopeReplaceUndoManager.TelescopeUndoOutcome.Swapped)
         assertEquals("Meet me at 7", restoredOriginal)
+        assertEquals("Meet me at 7", field)
         assertEquals("com.whatsapp", restoredExpectedPkg)
-        assertEquals(romantic, copiedClipboardText)
         assertEquals(1, cancelledCount)
-        assertNull(TelescopeReplaceUndoManager.peekActiveSnapshot())
+        val redo = (undone as TelescopeReplaceUndoManager.TelescopeUndoOutcome.Swapped).next
+        assertEquals(TelescopeReplaceUndoManager.UndoKind.REDO, redo.kind)
 
-        // Second tap on Undo is a safe no-op
-        val secondUndo = TelescopeReplaceUndoManager.undoReplacement(context, notifiedSnapshot!!.id)
-        assertEquals(TelescopeReplaceUndoManager.TelescopeUndoOutcome.NothingToUndo, secondUndo)
+        // A second tap on the old pill does nothing.
+        assertEquals(
+            TelescopeReplaceUndoManager.TelescopeUndoOutcome.NothingToUndo,
+            TelescopeReplaceUndoManager.undoReplacement(context, notifiedSnapshot!!.id)
+        )
+
+        // Redo: the answer is back, and Undo is offered again.
+        val redone = TelescopeReplaceUndoManager.undoReplacement(context, redo.id)
+        assertTrue(redone is TelescopeReplaceUndoManager.TelescopeUndoOutcome.Swapped)
+        assertEquals(romantic, field)
+        assertEquals(
+            TelescopeReplaceUndoManager.UndoKind.FIELD_REPLACE,
+            (redone as TelescopeReplaceUndoManager.TelescopeUndoOutcome.Swapped).next.kind
+        )
+        assertNull("The clipboard must stay as it is", copiedClipboardText)
     }
 
     @Test
-    fun telescopeUndo_blocksOverwriteWhenUserSwitchedApps_stillCopiesNewVersion() = runBlocking {
+    fun undoInAnotherAppChangesNothing_andCopiesTheOldText() = runBlocking {
         var copiedClipboardText: String? = null
         TelescopeReplaceUndoManager.replaceExecutor = { newText ->
             RapchaAccessibilityService.TelescopeReplaceResult.Replaced(
@@ -185,11 +202,11 @@ class TelescopeReplaceUndoTest {
 
         val undoOutcome = TelescopeReplaceUndoManager.undoReplacement(context, snap.id)
         assertTrue(undoOutcome is TelescopeReplaceUndoManager.TelescopeUndoOutcome.BlockedWrongApp)
-        assertEquals(rewritten, copiedClipboardText)
+        assertEquals("The text the user wanted back", "Old note in Keep", copiedClipboardText)
     }
 
     @Test
-    fun telescopeInsert_intoEmptyField_delegatesToNormalInsertWithoutUndoNotification() = runBlocking {
+    fun answerInAnEmptyField_goesInTheNormalWay_andUndoEmptiesTheFieldAgain() = runBlocking {
         var normalInsertCalledWith: String? = null
         var undoNotified = false
 
@@ -204,9 +221,19 @@ class TelescopeReplaceUndoTest {
         TelescopeReplaceUndoManager.undoCanceller = { }
 
         val outcome = TelescopeReplaceUndoManager.insertOrReplaceForTelescope(context, "Sounds great!")
-        assertEquals(TelescopeReplaceUndoManager.TelescopeInsertOutcome.InsertedIntoEmptyField, outcome)
+        assertTrue(outcome is TelescopeReplaceUndoManager.TelescopeInsertOutcome.InsertedIntoEmptyField)
         assertEquals("Sounds great!", normalInsertCalledWith)
         assertFalse(undoNotified)
+
+        var broughtBack: String? = null
+        TelescopeReplaceUndoManager.restoreExecutor = { original, _ ->
+            broughtBack = original
+            RapchaAccessibilityService.TelescopeRestoreResult.Restored("Sounds great!")
+        }
+        val snapshot = (outcome as TelescopeReplaceUndoManager.TelescopeInsertOutcome.InsertedIntoEmptyField).snapshot
+        val undone = TelescopeReplaceUndoManager.undoReplacement(context, snapshot.id)
+        assertTrue(undone is TelescopeReplaceUndoManager.TelescopeUndoOutcome.Swapped)
+        assertEquals("", broughtBack)
     }
 
     @Test
@@ -237,7 +264,8 @@ class TelescopeReplaceUndoTest {
     @Test
     fun floatingUndoPill_lastsMaximum5SecondsAndAutoDismissesCleanly() {
         assertEquals(5_000L, TelescopeUndoPillOverlay.AUTO_DISMISS_MS)
-        assertEquals(5_000L, TelescopeReplaceUndoManager.MAX_UNDO_AGE_MS)
+        // A tap in the last moment of the pill still counts.
+        assertEquals(6_000L, TelescopeReplaceUndoManager.MAX_UNDO_AGE_MS)
 
         var dismissedId: String? = null
         val pill = TelescopeUndoPillOverlay(
@@ -272,7 +300,7 @@ class TelescopeReplaceUndoTest {
     }
 
     @Test
-    fun undoSnapshot_expiresStrictlyAfter5Seconds() = runBlocking {
+    fun undoSnapshot_expiresSoonAfterThePillIsGone() = runBlocking {
         var nowMs = 10_000L
         TelescopeReplaceUndoManager.clock = { nowMs }
         TelescopeReplaceUndoManager.replaceExecutor = { newText ->
@@ -283,7 +311,7 @@ class TelescopeReplaceUndoTest {
             )
         }
         TelescopeReplaceUndoManager.restoreExecutor = { _, _ ->
-            RapchaAccessibilityService.TelescopeRestoreResult.Restored
+            RapchaAccessibilityService.TelescopeRestoreResult.Restored("Polished draft")
         }
         TelescopeReplaceUndoManager.clipboardWriter = { _, _ -> true }
         TelescopeReplaceUndoManager.undoNotifier = { _, _ -> }
@@ -292,8 +320,8 @@ class TelescopeReplaceUndoTest {
         val inserted = TelescopeReplaceUndoManager.insertOrReplaceForTelescope(context, "Polished draft")
         val snap = (inserted as TelescopeReplaceUndoManager.TelescopeInsertOutcome.ReplacedWithUndo).snapshot
 
-        // Advance past 5,000ms -> Undo must expire and NOT touch the field
-        nowMs += 5_001L
+        // Long after the pill is gone nothing may touch the field.
+        nowMs += TelescopeReplaceUndoManager.MAX_UNDO_AGE_MS + 1L
         val outcome = TelescopeReplaceUndoManager.undoReplacement(context, snap.id)
         assertEquals(TelescopeReplaceUndoManager.TelescopeUndoOutcome.NothingToUndo, outcome)
         assertNull(TelescopeReplaceUndoManager.peekActiveSnapshot())
@@ -325,7 +353,7 @@ class TelescopeReplaceUndoTest {
         assertEquals(listOf(professional), p1Commits)
 
         val restored = fakeService.restoreOriginalTextForTelescope(rep.originalText, rep.targetPackage)
-        assertEquals(RapchaAccessibilityService.TelescopeRestoreResult.Restored, restored)
+        assertEquals(RapchaAccessibilityService.TelescopeRestoreResult.Restored(professional), restored)
         assertEquals("Kofi is a boy and he likes playing PUBG", liveFieldText)
         assertEquals(2, p1Commits.size)
     }

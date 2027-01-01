@@ -189,6 +189,77 @@ object RapchaIcons {
             return built
         }
 
+    private var _hideKeyboard: ImageVector? = null
+    private var _strongClose: ImageVector? = null
+    private var _strongCheck: ImageVector? = null
+    private var _putIn: ImageVector? = null
+
+    /** Two arrows down: puts the keyboard away, like the button of Google's keyboard. */
+    val HideKeyboard: ImageVector
+        get() = _hideKeyboard ?: lines("HideKeyboard", 2.2f) {
+            moveTo(6.6f, 6.3f)
+            lineTo(12f, 11.5f)
+            lineTo(17.4f, 6.3f)
+            moveTo(6.6f, 12.5f)
+            lineTo(12f, 17.7f)
+            lineTo(17.4f, 12.5f)
+        }.also { _hideKeyboard = it }
+
+    /** ✕ and ✓ of the talking boxes: a little thicker, so they are easy to see while talking. */
+    val StrongClose: ImageVector
+        get() = _strongClose ?: lines("StrongClose", 2.8f) {
+            moveTo(6.4f, 6.4f)
+            lineTo(17.6f, 17.6f)
+            moveTo(17.6f, 6.4f)
+            lineTo(6.4f, 17.6f)
+        }.also { _strongClose = it }
+
+    val StrongCheck: ImageVector
+        get() = _strongCheck ?: lines("StrongCheck", 2.8f) {
+            moveTo(5f, 12.6f)
+            lineTo(9.7f, 17.3f)
+            lineTo(19.2f, 7.3f)
+        }.also { _strongCheck = it }
+
+    /** An arrow that goes into a box: Insert. */
+    val PutIn: ImageVector
+        get() = _putIn ?: lines("PutIn", 2.1f) {
+            moveTo(4f, 8.4f)
+            verticalLineTo(6.5f)
+            quadTo(4f, 4f, 6.5f, 4f)
+            horizontalLineTo(17.5f)
+            quadTo(20f, 4f, 20f, 6.5f)
+            verticalLineTo(17.5f)
+            quadTo(20f, 20f, 17.5f, 20f)
+            horizontalLineTo(6.5f)
+            quadTo(4f, 20f, 4f, 17.5f)
+            verticalLineTo(15.6f)
+            moveTo(3.2f, 12f)
+            horizontalLineTo(14.4f)
+            moveTo(11f, 8.2f)
+            lineTo(14.8f, 12f)
+            lineTo(11f, 15.8f)
+        }.also { _putIn = it }
+
+    /** An icon that is only made of round lines. */
+    private fun lines(name: String, width: Float, draw: PathBuilder.() -> Unit): ImageVector =
+        ImageVector.Builder(
+            name = "RapchaIcons.$name",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = width,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+                pathBuilder = draw
+            )
+        }.build()
+
     private fun PathBuilder.addFourPointSparkle(
         cx: Float,
         cy: Float,

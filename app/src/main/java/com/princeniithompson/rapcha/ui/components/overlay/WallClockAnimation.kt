@@ -3,6 +3,7 @@ package com.princeniithompson.rapcha.ui.components.overlay
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
@@ -29,10 +30,10 @@ internal fun rememberWallClockElapsedMs(
             elapsedMsState.longValue = 0L
             return@LaunchedEffect
         }
-        val startNanos = withFrameNanos { it }
+        val startNanos = withInfiniteAnimationFrameNanos { it }
         elapsedMsState.longValue = 0L
         while (true) {
-            val frameNanos = withFrameNanos { it }
+            val frameNanos = withInfiniteAnimationFrameNanos { it }
             elapsedMsState.longValue = ((frameNanos - startNanos) / 1_000_000L).coerceAtLeast(0L)
         }
     }

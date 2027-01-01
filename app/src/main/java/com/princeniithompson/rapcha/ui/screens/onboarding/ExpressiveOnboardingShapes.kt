@@ -1,6 +1,5 @@
 package com.princeniithompson.rapcha.ui.screens.onboarding
 
-import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -72,7 +71,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -142,21 +140,10 @@ internal fun rememberOnboardingStatusTokens(): OnboardingStatusTokens {
 }
 
 /**
- * Honors Android's system "Remove animations" accessibility setting (`ANIMATOR_DURATION_SCALE == 0`).
+ * Always false. Rapcha's animations are standalone: they run on every phone, also when the phone has
+ * animations turned off. See [com.princeniithompson.rapcha.ui.motion.AlwaysMoves].
  */
-@Composable
-internal fun rememberReduceMotionEnabled(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
-        }.getOrDefault(false)
-    }
-}
+internal fun rememberReduceMotionEnabled(): Boolean = false
 
 /**
  * Material 3 Expressive scalloped organic polygon (mirrors MaterialShapes Cookie / SoftBurst).

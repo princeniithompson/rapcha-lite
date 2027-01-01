@@ -19,8 +19,10 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
@@ -32,7 +34,9 @@ import com.princeniithompson.rapcha.diagnostics.BubbleHealthRateLimiter
 import com.princeniithompson.rapcha.service.A11yRepairKind
 import com.princeniithompson.rapcha.service.A11yWatchdog
 import com.princeniithompson.rapcha.service.FloatingBubbleManager
+import com.princeniithompson.rapcha.service.RapchaAccessibilityService
 import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowFinishSignal
+import com.princeniithompson.rapcha.ui.motion.SteadyMove
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -81,6 +85,15 @@ class FloatingOverlayWindowManager(private val context: Context) {
         private const val SHRINK_TIMEOUT_MS = 3000L
         const val BUBBLE_ANIM_MS = 150L
         private const val BUBBLE_CONCEAL_MS = 115L
+        private const val KEYBOARD_GLIDE_MS = 400L
+
+        /** After this time the keyboard must be back, or its button comes back. */
+        private const val KEYBOARD_MUST_BE_HERE_MS = 1_300L
+
+        /** How long the Mini and the Words box fade when they close. */
+        private const val BOX_FADE_MS = 140L
+        private const val LOOK_AGAIN_MS = 400L
+        private const val KEYBOARD_IS_OURS_MS = 1_500L
 
         private val ATTACH_BACKOFF_MS = longArrayOf(250L, 1_000L, 3_000L, 10_000L)
 
@@ -141,6 +154,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
     )
 
     private val telescopeHighlightOverlay = TelescopeHighlightOverlay(context)
+    private val answerFlight = AnswerFlight(context)
     private var telescopeActionOverlay: TelescopeActionOverlay? = null
     private var telescopeMultiSelectOverlay: TelescopeMultiSelectOverlay? = null
     private var telescopeUndoPillOverlay: TelescopeUndoPillOverlay? = null
@@ -160,6 +174,11 @@ class FloatingOverlayWindowManager(private val context: Context) {
         if (!isMultiSelectScrollAutoWakeArmed) return@Runnable
         disarmMultiSelectScrollAutoWake()
         rescanScreenForMultiSelect()
+    }
+    /** We close the keyboard ourselves when picking starts. That is not a reason to look again. */
+    private var keyboardIsOursUntilMs = 0L
+    private val lookAgainRunnable = Runnable {
+        if (telescopeMultiSelectOverlay?.isShowing == true) rescanScreenForMultiSelect() else findMessageAgain()
     }
     private var currentHighlightedNode: ScreenTextNode? = null
     private var isTelescopeDragging = false
@@ -200,6 +219,15 @@ class FloatingOverlayWindowManager(private val context: Context) {
     val overlaySpeechBandDb = MutableStateFlow<Float?>(null)
     /** True when landscape or tight vertical clearance above IME requires compact Original layout. */
     val overlayCompactLandscape = MutableStateFlow(false)
+    /**
+     * The user put the keyboard away with the button in Pixel Glow. It comes back with the same button,
+     * and always when the talk ends.
+     */
+    val overlayKeyboardAway = MutableStateFlow(false)
+    private var glide: SteadyMove? = null
+    private var boxFade: SteadyMove? = null
+    private var glideToX = 0
+    private var glideToY = 0
     private var isDraggingExpandedOverlay: Boolean = false
     private var userDraggedInCurrentSession: Boolean = false
 
@@ -343,28 +371,25 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     disarmMultiSelectScrollAutoWake()
                 }
             },
-            onClosed = {
-                isEnteringMultiSelect = false
-                disarmMultiSelectScrollAutoWake()
-                telescopeActionOverlay?.dismiss(notifyCaller = false)
-                currentHighlightedNode = null
-                activeHighlightBounds = null
-                lastTelescopeSnapshotNodes = emptyList()
-                telescopeHighlightOverlay.hideAndDetach()
-                resetInactivityTimer(keepShrunk = false)
-                updateOverlayVisibility(isSessionActive = overlayRecording.value || overlayExpanded.value)
-            }
+            onCanUndoChanged = { canUndo -> if (canUndo) offerPicksUndo() else hidePicksUndo() }
         )
 
         telescopeActionOverlay = TelescopeActionOverlay(
             context = context,
-            onInsertText = { text -> onTelescopeInsertTextCallback(text) },
+            onInsertText = { text -> flyIntoField(text) },
             onEnterMultiSelect = { enterTelescopeMultiSelectMode() },
             onUnhandledResultDismissed = { snapshot -> handleTelescopeUnhandledDismiss(snapshot) },
+            many = telescopeMultiSelectOverlay,
+            onBoxMoved = { top ->
+                if (activeUndoPillKind == TelescopeReplaceUndoManager.UndoKind.PICKS) {
+                    telescopeUndoPillOverlay?.moveWithBox(top)
+                }
+            },
+            onKeyboardMoved = { onKeyboardMovedTheChat() },
             onDismissed = {
                 isEnteringMultiSelect = false
                 disarmMultiSelectScrollAutoWake()
-                telescopeMultiSelectOverlay?.dismiss(notifyCaller = false)
+                telescopeMultiSelectOverlay?.dismiss()
                 lastDismissedHighlightBounds = (currentHighlightedNode?.bounds ?: activeHighlightBounds)?.let { Rect(it) }
                 currentHighlightedNode = null
                 activeHighlightBounds = null
@@ -419,6 +444,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
             x = initialX
             y = initialY
             windowAnimations = 0
+            standStill()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -540,6 +566,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
                             syncIdleBubbleState()
                         }
                     )
+                    closePills()
+                    // The picking layer goes under the box now, so "Many" never has to open the box again.
+                    telescopeMultiSelectOverlay?.prepare()
                     telescopeActionOverlay?.show(selectedNode.text, selectedNode.bounds)
                 } else {
                     lastTelescopeSnapshotNodes = emptyList()
@@ -759,74 +788,69 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
     }
 
+    /** The answer flies into the text field. Without a field it goes in at once. */
+    private fun flyIntoField(text: String) {
+        val from = telescopeActionOverlay?.insertedFromPx
+        val to = FreeScreen(context).fieldTopPx()
+        if (from == null || to == null) {
+            onTelescopeInsertTextCallback(text)
+            return
+        }
+        answerFlight.fly(text, from, to)
+        mainHandler.postDelayed({ onTelescopeInsertTextCallback(text) }, AnswerFlight.LANDS_MS)
+    }
+
+    /** "Many" was tapped. */
     private fun enterTelescopeMultiSelectMode() {
-        val multiOverlay = telescopeMultiSelectOverlay ?: return
-        val actionOverlay = telescopeActionOverlay ?: return
-        if (!actionOverlay.isShowing || multiOverlay.isShowing || isEnteringMultiSelect) return
-
-        isEnteringMultiSelect = true
-        val initialNode = currentHighlightedNode
+        val picking = telescopeMultiSelectOverlay ?: return
+        val box = telescopeActionOverlay ?: return
+        if (!box.isShowing || picking.isShowing || isEnteringMultiSelect) return
         val fallbackNodes = lastTelescopeSnapshotNodes
-        val topBarClearancePx = (
-            TelescopeOverlayLayoutMath.MULTI_SELECT_TOP_BAR_CLEARANCE_DP *
-                context.resources.displayMetrics.density
-            ).toInt()
         telescopeHighlightOverlay.hideAndDetach()
-        actionOverlay.dockForMultiSelect(
-            targetBounds = initialNode?.bounds,
-            topBarClearancePx = topBarClearancePx
-        )
+        currentHighlightedNode = null
+        activeHighlightBounds = null
+        picking.begin()
+        box.enterMany(keyboardLeaves = FloatingBubbleManager.imeWindowState.value.isVisible)
+        readScreenForPicking(fallbackNodes, again = false)
+    }
 
-        val scope = overlayScope
-        if (scope != null) {
-            scope.launch(Dispatchers.Default) {
-                val a11y = com.princeniithompson.rapcha.service.RapchaAccessibilityService.instance
-                // Auto-dismiss soft keyboard if open, then wait for IME hide + chat layout settle
-                // so message bounding boxes are 100% aligned (never captured mid-slide).
-                val dismissedIme = a11y?.dismissSoftKeyboardIfVisible() == true
-                if (dismissedIme) {
-                    var waitedMs = 0L
-                    while (waitedMs < 360L && a11y?.hasVisibleImeWindow() == true) {
-                        kotlinx.coroutines.delay(40L)
-                        waitedMs += 40L
-                    }
-                    // Give RecyclerView / chat list a brief beat to finish settling after IME closes
-                    kotlinx.coroutines.delay(150L)
-                }
-
-                val liveNodes = a11y?.captureVisibleTextNodes().orEmpty()
-                val resolvedNodes = if (liveNodes.isNotEmpty()) liveNodes else fallbackNodes
-                mainHandler.post {
-                    isEnteringMultiSelect = false
-                    if (!actionOverlay.isShowing) return@post
-                    // Strict once-only Z-order:
-                    // 1. MultiSelectCanvasView (bottom)
-                    // 2. Freshly mounted TelescopeActionOverlay in smart TOP/BOTTOM dock (middle)
-                    // 3. MultiSelectTopBar (top)
-                    multiOverlay.show(
-                        initialNode = initialNode,
-                        screenNodes = resolvedNodes,
-                        onBeforeAttachTopBar = {
-                            actionOverlay.remountFreshForMultiSelect(
-                                targetBounds = initialNode?.bounds,
-                                topBarClearancePx = topBarClearancePx
-                            )
-                        }
-                    )
-                }
-            }
-        } else {
+    /**
+     * Closes the keyboard when it is open, waits until the chat stands still, and then shows every message
+     * that can be picked.
+     */
+    private fun readScreenForPicking(fallbackNodes: List<ScreenTextNode>, again: Boolean) {
+        val picking = telescopeMultiSelectOverlay ?: return
+        val box = telescopeActionOverlay ?: return
+        fun showThem(nodes: List<ScreenTextNode>, keyboardStays: Boolean) {
             isEnteringMultiSelect = false
-            multiOverlay.show(
-                initialNode = initialNode,
-                screenNodes = fallbackNodes,
-                onBeforeAttachTopBar = {
-                    actionOverlay.remountFreshForMultiSelect(
-                        targetBounds = initialNode?.bounds,
-                        topBarClearancePx = topBarClearancePx
-                    )
+            if (!box.isShowing || !picking.isShowing) return
+            picking.showMessages(nodes, again)
+            box.onSpaceChanged(keyboardStays)
+        }
+        val scope = overlayScope
+        if (scope == null) {
+            showThem(fallbackNodes, keyboardStays = true)
+            return
+        }
+        isEnteringMultiSelect = true
+        keyboardIsOursUntilMs = SystemClock.elapsedRealtime() + KEYBOARD_IS_OURS_MS
+        scope.launch(Dispatchers.Default) {
+            val a11y = RapchaAccessibilityService.instance
+            // Auto-dismiss soft keyboard if open, then wait for IME hide + chat layout settle
+            // so message bounding boxes are 100% aligned (never captured mid-slide).
+            val dismissedIme = a11y?.dismissSoftKeyboardIfVisible() == true
+            if (dismissedIme) {
+                var waitedMs = 0L
+                while (waitedMs < 360L && a11y?.hasVisibleImeWindow() == true) {
+                    kotlinx.coroutines.delay(40L)
+                    waitedMs += 40L
                 }
-            )
+                // Give RecyclerView / chat list a brief beat to finish settling after IME closes
+                kotlinx.coroutines.delay(150L)
+            }
+            val liveNodes = a11y?.captureVisibleTextNodes().orEmpty()
+            val keyboardStays = a11y?.hasVisibleImeWindow() != false
+            mainHandler.post { showThem(liveNodes.ifEmpty { fallbackNodes }, keyboardStays) }
         }
     }
 
@@ -860,19 +884,85 @@ class FloatingOverlayWindowManager(private val context: Context) {
     }
 
     private fun rescanScreenForMultiSelect() {
-        val multiOverlay = telescopeMultiSelectOverlay ?: return
-        if (!multiOverlay.isShowing) return
+        val picking = telescopeMultiSelectOverlay ?: return
+        if (!picking.isShowing) return
         val scope = overlayScope ?: return
         scope.launch(Dispatchers.Default) {
-            val freshNodes = com.princeniithompson.rapcha.service.RapchaAccessibilityService.instance
-                ?.captureVisibleTextNodes()
-                .orEmpty()
+            val freshNodes = RapchaAccessibilityService.instance?.captureVisibleTextNodes().orEmpty()
             mainHandler.post {
-                if (!multiOverlay.isShowing) return@post
-                // Canvas is already below both Compose overlays; never detach/reattach them!
-                multiOverlay.applyRescannedNodes(freshNodes)
+                if (!picking.isShowing) return@post
+                picking.showMessages(freshNodes, again = true)
+                telescopeActionOverlay?.onSpaceChanged()
             }
         }
+    }
+
+    /** The keyboard came or went while the box was open, so the messages stand somewhere else now. */
+    private fun onKeyboardMovedTheChat() {
+        if (SystemClock.elapsedRealtime() >= keyboardIsOursUntilMs) lookAgainSoon()
+    }
+
+    /** Looks at the screen again as soon as everything stands still. */
+    private fun lookAgainSoon() {
+        mainHandler.removeCallbacks(lookAgainRunnable)
+        mainHandler.postDelayed(lookAgainRunnable, LOOK_AGAIN_MS)
+    }
+
+    /** The messages moved while the box was open: the box and the light go to the same message again. */
+    private fun findMessageAgain() {
+        val box = telescopeActionOverlay ?: return
+        val scope = overlayScope ?: return
+        if (!box.isShowing) return
+        scope.launch(Dispatchers.Default) {
+            val nodes = RapchaAccessibilityService.instance?.captureVisibleTextNodes().orEmpty()
+            mainHandler.post {
+                if (!box.isShowing || telescopeMultiSelectOverlay?.isShowing == true) return@post
+                val message = nodes.firstOrNull { it.text == box.messageText }
+                currentHighlightedNode = message
+                activeHighlightBounds = message?.let { Rect(it.bounds) }
+                if (message != null) telescopeHighlightOverlay.showHighlight(message.bounds)
+                box.messageMoved(message?.bounds)
+            }
+        }
+    }
+
+    /** A picked message was taken away in the list: Undo sits just above the box. */
+    private fun offerPicksUndo() {
+        val open = telescopeUndoPillOverlay
+        if (activeUndoPillKind == TelescopeReplaceUndoManager.UndoKind.PICKS && open?.isShowing == true) {
+            open.stay()
+            return
+        }
+        val top = telescopeActionOverlay?.boxTopPx ?: return
+        open?.dismiss()
+        activeUndoPillKind = TelescopeReplaceUndoManager.UndoKind.PICKS
+        val pill = TelescopeUndoPillOverlay(
+            context = context,
+            onUndoClicked = { telescopeMultiSelectOverlay?.undoTakeAway() },
+            onDismissedWithoutUndo = {
+                activeUndoPillKind = null
+                telescopeMultiSelectOverlay?.forgetTakenAway()
+            }
+        )
+        telescopeUndoPillOverlay = pill
+        pill.show(
+            TelescopeReplaceUndoManager.UndoSnapshot(
+                id = "picks",
+                originalText = "",
+                injectedText = "",
+                targetPackage = "",
+                createdAtMs = System.currentTimeMillis(),
+                kind = TelescopeReplaceUndoManager.UndoKind.PICKS
+            ),
+            boxTopPx = top
+        )
+    }
+
+    private fun hidePicksUndo() {
+        if (activeUndoPillKind != TelescopeReplaceUndoManager.UndoKind.PICKS) return
+        activeUndoPillKind = null
+        telescopeUndoPillOverlay?.dismiss(animate = true)
+        telescopeUndoPillOverlay = null
     }
 
     fun dismissTelescopeWorkspace() {
@@ -890,9 +980,17 @@ class FloatingOverlayWindowManager(private val context: Context) {
             isTelescopeDragging = false
             syncIdleBubbleState()
         }
-        telescopeMultiSelectOverlay?.dismiss(notifyCaller = false)
+        telescopeMultiSelectOverlay?.dismiss()
         telescopeActionOverlay?.dismiss(notifyCaller = false)
         telescopeHighlightOverlay.hideAndDetach()
+    }
+
+    /** A new box opens: Undo, Redo or Restore from before goes away. */
+    private fun closePills() {
+        pendingTelescopeRestore = null
+        activeUndoPillKind = null
+        telescopeUndoPillOverlay?.dismiss(animate = true)
+        telescopeUndoPillOverlay = null
     }
 
     private fun clearPendingTelescopeRestore(dismissRestorePill: Boolean) {
@@ -946,8 +1044,16 @@ class FloatingOverlayWindowManager(private val context: Context) {
         activeUndoPillKind = null
 
         val ageMs = (SystemClock.elapsedRealtime() - pending.snapshot.createdAtElapsedMs).coerceAtLeast(0L)
-        if (ageMs > TelescopeUndoPillOverlay.AUTO_DISMISS_MS) return
+        if (ageMs > TelescopeReplaceUndoManager.MAX_UNDO_AGE_MS) return
 
+        telescopeMultiSelectOverlay?.prepare()
+        if (pending.snapshot.isMany) {
+            // The same picks with the same numbers. A quick scan line shows that picking goes on.
+            telescopeActionOverlay?.restore(pending.snapshot)
+            telescopeMultiSelectOverlay?.begin(pending.snapshot.picks)
+            readScreenForPicking(emptyList(), again = true)
+            return
+        }
         pending.highlightBounds?.let { bounds ->
             activeHighlightBounds = Rect(bounds)
             telescopeHighlightOverlay.showHighlight(bounds)
@@ -1141,6 +1247,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
 
         private fun startActiveDrag(ev: MotionEvent, lp: WindowManager.LayoutParams) {
+            stopGlide()
             isDraggingExpandedOverlay = true
             dragSnapHandler.cancel()
             if (lp.x != startLpX || lp.y != startLpY) {
@@ -1366,16 +1473,21 @@ class FloatingOverlayWindowManager(private val context: Context) {
 
         val imeState = FloatingBubbleManager.imeWindowState.value
         val fullImeMinHeightPx = (BubbleChromeGeometry.PIXEL_GLOW_FULL_IME_MIN_HEIGHT_DP * density).toInt()
-        val validImeTop = ExpandedOverlayLayoutMath.resolveValidImeTopPx(
-            imeWindowState = imeState,
-            imeTopPx = FloatingBubbleManager.imeTopPx.value,
-            lastKnownKeyboardTopPx = FloatingBubbleManager.lastKnownKeyboardTopPx,
-            isKeyboardVisible = FloatingBubbleManager.isKeyboardVisible.value,
-            screenWidthPx = screenW,
-            screenHeightPx = screenH,
-            topInsetPx = topInset,
-            minFullImeHeightPx = fullImeMinHeightPx
-        )
+        val keyboardAway = overlayKeyboardAway.value
+        val validImeTop = if (keyboardAway) {
+            0
+        } else {
+            ExpandedOverlayLayoutMath.resolveValidImeTopPx(
+                imeWindowState = imeState,
+                imeTopPx = FloatingBubbleManager.imeTopPx.value,
+                lastKnownKeyboardTopPx = FloatingBubbleManager.lastKnownKeyboardTopPx,
+                isKeyboardVisible = FloatingBubbleManager.isKeyboardVisible.value,
+                screenWidthPx = screenW,
+                screenHeightPx = screenH,
+                topInsetPx = topInset,
+                minFullImeHeightPx = fullImeMinHeightPx
+            )
+        }
 
         val activeChrome = FloatingBubbleManager.bubbleChrome.value
         val placement = when (activeChrome) {
@@ -1398,7 +1510,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     userDraggedInSession = userDraggedInCurrentSession,
                     hasSavedCustomFloatPos = dragSnapHandler.hasPixelGlowCustomFloatPos,
                     savedFloatXRatio = dragSnapHandler.pixelGlowFloatXRatio,
-                    savedFloatYRatio = dragSnapHandler.pixelGlowFloatYRatio
+                    savedFloatYRatio = dragSnapHandler.pixelGlowFloatYRatio,
+                    keyboardAway = keyboardAway
                 )
             }
             BubbleChromeStyle.COMPACT -> {
@@ -1498,6 +1611,16 @@ class FloatingOverlayWindowManager(private val context: Context) {
         if (!overlayExpanded.value || isDraggingExpandedOverlay) return
         val lp = layoutParams ?: return
         val view = overlayView ?: return
+        if (glide?.isRunning == true) {
+            // It is on its way already. Only the goal may have changed a little.
+            val goal = WindowManager.LayoutParams().apply { copyFrom(lp) }
+            applyExpandedLayoutParams(goal, reason)
+            lp.width = goal.width
+            lp.height = goal.height
+            glideToX = goal.x
+            glideToY = goal.y
+            return
+        }
         val changed = applyExpandedLayoutParams(lp, reason)
         if (view.visibility != View.VISIBLE) {
             setViewVisibilityImmediate(view, true, null)
@@ -1510,6 +1633,67 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 Log.w(TAG, "Error repositioning expanded overlay ($reason)", e)
             }
         }
+    }
+
+    /** The keyboard button of Pixel Glow. */
+    private fun onKeyboardButton() {
+        val away = !overlayKeyboardAway.value
+        mainHandler.removeCallbacks(keyboardDidNotCome)
+        if (RapchaAccessibilityService.instance?.setKeyboardAway(away) != true && away) return
+        overlayKeyboardAway.value = away
+        glideExpandedOverlay(if (away) "keyboard_put_away" else "keyboard_brought_back")
+        if (!away) mainHandler.postDelayed(keyboardDidNotCome, KEYBOARD_MUST_BE_HERE_MS)
+    }
+
+    /** Some apps do not give the keyboard back. Then the button stays, so the user can tap it again. */
+    private val keyboardDidNotCome = Runnable {
+        if (overlayExpanded.value && overlayRecording.value && !overlayKeyboardAway.value &&
+            RapchaAccessibilityService.instance?.isImeVisibleNow() == false
+        ) {
+            overlayKeyboardAway.value = true
+            glideExpandedOverlay("keyboard_did_not_come")
+        }
+    }
+
+    /** The talk is over: a keyboard that was put away comes back. */
+    fun bringKeyboardBack() {
+        if (!overlayKeyboardAway.value) return
+        RapchaAccessibilityService.instance?.setKeyboardAway(false)
+        overlayKeyboardAway.value = false
+        glideExpandedOverlay("keyboard_brought_back")
+    }
+
+    /** Moves the talking box smoothly to its new place. */
+    private fun glideExpandedOverlay(reason: String) {
+        if (!overlayExpanded.value || isDraggingExpandedOverlay) return
+        val lp = layoutParams ?: return
+        val view = overlayView ?: return
+        stopGlide()
+        dragSnapHandler.cancel()
+        val fromX = lp.x
+        val fromY = lp.y
+        val goal = WindowManager.LayoutParams().apply { copyFrom(lp) }
+        applyExpandedLayoutParams(goal, reason)
+        lp.width = goal.width
+        lp.height = goal.height
+        glideToX = goal.x
+        glideToY = goal.y
+        glide = SteadyMove(KEYBOARD_GLIDE_MS, PathInterpolator(0.2f, 0f, 0f, 1f)) { t ->
+            lp.x = fromX + ((glideToX - fromX) * t).roundToInt()
+            lp.y = fromY + ((glideToY - fromY) * t).roundToInt()
+            if (view.isAttachedToWindow) {
+                try {
+                    windowManager?.updateViewLayout(view, lp)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error gliding expanded overlay ($reason)", e)
+                }
+            }
+        }.start()
+    }
+
+    private fun stopGlide() {
+        glide?.cancel()
+        glide = null
     }
 
     /**
@@ -1586,6 +1770,12 @@ class FloatingOverlayWindowManager(private val context: Context) {
             }
         }
 
+        if (sizeChanged && telescopeActionOverlay?.isShowing == true) {
+            // The messages and the text field stand somewhere else now. Look again when they are still.
+            RapchaAccessibilityService.instance?.forgetTextField()
+            telescopeHighlightOverlay.hideAndDetach()
+            lookAgainSoon()
+        }
         telescopeActionOverlay?.reclampForDisplayChange()
         if (turned) onRingRulesChanged()
     }
@@ -1722,6 +1912,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 val audioAmplitude by overlayAudioAmplitude.collectAsState()
                 val bubbleVisible by overlayBubbleVisible.collectAsState()
                 val compactLandscape by overlayCompactLandscape.collectAsState()
+                val keyboardAway by overlayKeyboardAway.collectAsState()
+                val keyboard by FloatingBubbleManager.imeWindowState.collectAsState()
 
                 FloatingOverlayContent(
                     recording = recording,
@@ -1740,6 +1932,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     lowPower = useLowPower,
                     isDockedAboveKeyboard = false,
                     compactLandscape = compactLandscape,
+                    keyboardAway = keyboardAway,
+                    onKeyboardClick = if (keyboardAway || keyboard.isVisible) ::onKeyboardButton else null,
                     repairKind = repairKind,
                     onRepairClick = onRepairClickCallback,
                     onRingClick = onRingClickCallback,
@@ -1981,6 +2175,11 @@ class FloatingOverlayWindowManager(private val context: Context) {
         root.alpha = 1f
         root.scaleX = 1f
         root.scaleY = 1f
+        if (boxFade != null) {
+            // The old box was just leaving. Every talk starts with a fresh one.
+            stopBoxFade()
+            disposeExpandedComposeView()
+        }
         overlayExpanded.value = true
         idleBubbleView?.visibility = View.GONE
         setViewVisibilityImmediate(root, true, null)
@@ -1988,6 +2187,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
         setOverlayRendering(true)
 
         val lp = layoutParams ?: return
+        stopGlide()
         isDraggingExpandedOverlay = false
         userDraggedInCurrentSession = false
         mainHandler.removeCallbacks(postRotationSettleRunnable)
@@ -2009,9 +2209,42 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
     }
 
+    /** The Mini or the Words box fades out softly. Then [then] closes it for real. */
+    fun fadeBoxAway(then: () -> Unit) {
+        val box = expandedComposeView
+        if (boxFade != null) return
+        if (box == null || !overlayExpanded.value || overlayView?.visibility != View.VISIBLE) {
+            then()
+            return
+        }
+        // It closes once, whatever comes first: the end of the fade, or the time when the fade should be
+        // long over. Only a new talk that started in the meantime keeps its box.
+        var open = true
+        var fade: SteadyMove? = null
+        val close = Runnable {
+            if (open) {
+                open = false
+                if (boxFade === fade) stopBoxFade()
+                if (expandedComposeView === box || !overlayExpanded.value) then()
+            }
+        }
+        fade = SteadyMove(BOX_FADE_MS, onEnd = { close.run() }) { box.alpha = 1f - it }
+        boxFade = fade.start()
+        mainHandler.postDelayed(close, BOX_FADE_MS * 4)
+    }
+
+    private fun stopBoxFade() {
+        boxFade?.cancel()
+        boxFade = null
+    }
+
     fun collapsePanel() {
         val wasExpanded = overlayExpanded.value
+        stopBoxFade()
+        mainHandler.removeCallbacks(keyboardDidNotCome)
         overlayExpanded.value = false
+        bringKeyboardBack()
+        stopGlide()
         overlayCompactLandscape.value = false
         overlayFinishSignal.value = PixelGlowFinishSignal()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -2065,6 +2298,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 Log.e(TAG, "Error updating window layout on collapse", e)
             }
         }
+        // The ring is back in its place at once. It comes with a small pop, not from the other side.
+        if (wasExpanded) idleBubbleView?.startRevealAnimation(BUBBLE_ANIM_MS)
         resetInactivityTimer()
     }
 
@@ -2428,6 +2663,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
         onDismissedWithoutUndo: (snapshotId: String) -> Unit
     ) {
         mainHandler.post {
+            // The user opened a new box in the meantime. Its place is more important.
+            if (telescopeActionOverlay?.isShowing == true) return@post
             pendingTelescopeRestore = null
             lastDismissedHighlightBounds = null
             telescopeUndoPillOverlay?.dismiss()
@@ -2445,16 +2682,6 @@ class FloatingOverlayWindowManager(private val context: Context) {
             )
             telescopeUndoPillOverlay = pill
             pill.show(snapshot)
-        }
-    }
-
-    fun dismissTelescopeUndoPill() {
-        mainHandler.post {
-            pendingTelescopeRestore = null
-            lastDismissedHighlightBounds = null
-            telescopeUndoPillOverlay?.dismiss()
-            telescopeUndoPillOverlay = null
-            activeUndoPillKind = null
         }
     }
 
@@ -2498,6 +2725,10 @@ class FloatingOverlayWindowManager(private val context: Context) {
     }
 
     fun onDestroy() {
+        mainHandler.removeCallbacks(lookAgainRunnable)
+        answerFlight.stop()
+        bringKeyboardBack()
+        stopGlide()
         cancelPendingAttachRetry()
         dismissTelescopeWorkspace()
         telescopeUndoPillOverlay?.dismiss()

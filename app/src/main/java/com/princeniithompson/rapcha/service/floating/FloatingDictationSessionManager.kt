@@ -68,6 +68,13 @@ class FloatingDictationSessionManager(
     private val onSpeechBandDbChanged: (db: Float) -> Unit = {}
 ) {
     companion object {
+        /** A talk shorter than this that has no words was a tap, a cough or a noise. */
+        internal const val SHORT_TALK_MS = 5_000L
+
+        /** True when Google itself says that a short talk has no words. Then a retry cannot help. */
+        internal fun hadNoWords(totalMs: Long, liveSaidEmpty: Boolean, offlineHttpCode: Int): Boolean =
+            totalMs < SHORT_TALK_MS && (liveSaidEmpty || offlineHttpCode in 200..299)
+
         private const val TAG = "FloatingDictationMgr"
         const val MIC_ERROR_PREFIX = "MICROPHONE_ERROR:"
         /** ~60 s of 50 ms chunks held while the socket connects or reconnects (spills to disk past ~5s). */
@@ -184,10 +191,18 @@ class FloatingDictationSessionManager(
     /**
      * True if the session captured real speech or already received any transcript text.
      * Aligned with [com.princeniithompson.rapcha.websocket.TranscriptAcceptance.isNearSilent]
-     * so silent sessions dismiss cleanly without a wasted finishing animation.
+     * so silent sessions dismiss cleanly. A quick tap on the ring is not a talk either.
      */
     val hasSpeechToProcess: Boolean
-        get() = getFullTranscriptText().isNotBlank() || hasLocalBackupSpeech
+        get() = getFullTranscriptText().isNotBlank() || (hasLocalBackupSpeech && !audioBackup.isJustATap)
+
+    /**
+     * Google listened to the last short talk and found no words in it. Then nothing was lost, so there
+     * is no warning and no Retry.
+     */
+    @Volatile
+    var lastTalkHadNoWords: Boolean = false
+        private set
 
     /**
      * Dynamically estimates how long finalization & polishing will take based on real session
@@ -367,6 +382,7 @@ class FloatingDictationSessionManager(
             pendingBackupSessionGen = 0L
         }
         audioBackup.startNewSession()
+        lastTalkHadNoWords = false
         runCatching { sessionNetworkTracker?.finishAndSnapshot() }
         val tracker = SessionNetworkTracker(context.applicationContext)
         sessionNetworkTracker = tracker
@@ -842,6 +858,7 @@ class FloatingDictationSessionManager(
 
         return try {
             val backupHasSpeech = audioBackup.hasSpeech
+            val backupTotalMs = audioBackup.totalDurationMs
             val backupRmsMean = audioBackup.rmsMean.toInt()
             val backupRmsMax = audioBackup.rmsMax.toInt()
             val backupBoostedRmsMean = audioBackup.boostedRmsMean.toInt()
@@ -1161,12 +1178,19 @@ class FloatingDictationSessionManager(
             }
 
             var savedRetryAudio = false
+            val googleFoundNoWords = text.isBlank() && hadNoWords(
+                totalMs = backupTotalMs,
+                liveSaidEmpty = skipBatchBecauseLiveConfirmedEmpty,
+                offlineHttpCode = batchHttpCode
+            )
+            lastTalkHadNoWords = googleFoundNoWords
             // Keep audio in FailedDictationRetryManager when:
             // (a) genuinely failed dictation (EMPTY_RESULT with speech), OR
             // (b) Option (b) recheck was skipped due to the >=22/25 offline quota guard so the
             //     user gets Live text now AND still has the complete audio saved for Retry.
             val shouldSaveRetryAudio = (outcome == DictationSessionOutcome.EMPTY_RESULT &&
                 backupHasSpeech &&
+                !googleFoundNoWords &&
                 !skipBatchBecauseLiveConfirmedEmpty) ||
                 (saveAudioForRetryDueToQuota && backupHasSpeech)
             if (shouldSaveRetryAudio) {
@@ -1211,6 +1235,9 @@ class FloatingDictationSessionManager(
                         // Full audio was persisted into FailedDictationRetryManager; remove temp PCM.
                         audioBackup.cleanup()
                         "kept"
+                    } else if (googleFoundNoWords) {
+                        audioBackup.cleanup()
+                        "deleted"
                     } else if (audioBackup.hasBackupFileOnDisk()) {
                         audioBackup.keepAndDetachFile()
                         "kept"

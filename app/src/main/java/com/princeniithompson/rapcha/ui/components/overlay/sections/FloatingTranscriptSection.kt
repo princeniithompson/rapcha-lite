@@ -3,8 +3,8 @@ package com.princeniithompson.rapcha.ui.components.overlay.sections
 import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import com.princeniithompson.rapcha.ui.components.overlay.AuroraColorPalette
 import com.princeniithompson.rapcha.ui.components.overlay.FloatingTranscriptBox
+import com.princeniithompson.rapcha.ui.components.overlay.TalkColors
 
 /**
  * Text formatting and presentation utilities for the floating dictation transcript.
@@ -50,28 +50,23 @@ object FloatingTranscriptFormatter {
     }
 }
 
-/**
- * Renders the transcript text input area with auto-scrolling, high contrast shadows,
- * placeholder state ("Type your message..."), and blinking cursor.
- */
+/** The live words with tidy spaces. */
 @Composable
-fun FloatingTranscriptSection(
+internal fun FloatingTranscriptSection(
     transcriptText: String,
     cursorAlphaProvider: () -> Float,
-    palette: AuroraColorPalette,
+    colors: TalkColors,
     scrollState: ScrollState,
+    modifier: Modifier = Modifier,
     staticPreview: Boolean = false,
-    compactSingleLine: Boolean = false,
-    modifier: Modifier = Modifier
+    compactSingleLine: Boolean = false
 ) {
     // Keep earlier words intact instead of slicing off the front, so visible lines stay locked
     // horizontally and roll purely upwards like movie end credits as new lines form.
-    val formattedText = FloatingTranscriptFormatter.formatTranscriptForDisplay(transcriptText)
-
     FloatingTranscriptBox(
-        transcriptText = formattedText,
+        transcriptText = FloatingTranscriptFormatter.formatTranscriptForDisplay(transcriptText),
         cursorAlphaProvider = cursorAlphaProvider,
-        palette = palette,
+        colors = colors,
         scrollState = scrollState,
         staticPreview = staticPreview,
         compactSingleLine = compactSingleLine,

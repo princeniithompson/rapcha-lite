@@ -132,6 +132,13 @@ internal object FailedDictationAutoRetry {
                     }
                     return
                 }
+                if (FailedDictationRetryManager.hasNoWords(result)) {
+                    // Google answered: no words in it. Trying again would cost a use for nothing.
+                    if (FailedDictationRetryManager.wasOnlyNoise(talk, result)) {
+                        FailedDictationRetryManager.removeTalk(app, talkId)
+                    }
+                    return
+                }
             }
         } finally {
             if (registered) runCatching { cm?.unregisterNetworkCallback(callback) }

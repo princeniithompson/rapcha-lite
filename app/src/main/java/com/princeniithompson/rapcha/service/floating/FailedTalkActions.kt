@@ -30,6 +30,9 @@ object FailedTalkRunner {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val oneAtATime = Mutex()
 
+    /** Talks without words that go away in a moment. Used only on the main thread. */
+    private val leaving = mutableSetOf<String>()
+
     private val _busy = MutableStateFlow<Set<String>>(emptySet())
     val busy: StateFlow<Set<String>> = _busy.asStateFlow()
 
@@ -54,7 +57,7 @@ object FailedTalkRunner {
             try {
                 for (id in FailedDictationRetryManager.talks.value.map { it.id }.reversed()) {
                     if (FailedDictationRetryManager.talkById(id) == null || id in _busy.value) continue
-                    if (!runOne(app, id, source, copy = false)) break
+                    if (!runOne(app, id, source, copy = false) && !wentAway(id)) break
                 }
             } finally {
                 _allRunning.value = false
@@ -62,7 +65,16 @@ object FailedTalkRunner {
         }
     }
 
+    /** A talk without words goes away by itself. That is no reason to stop the others. */
+    private suspend fun wentAway(talkId: String): Boolean {
+        if (talkId !in leaving) return false
+        FailedDictationRetryManager.talks.first { list -> list.none { it.id == talkId } }
+        return true
+    }
+
     private suspend fun runOne(app: Context, talkId: String, source: String, copy: Boolean): Boolean {
+        if (talkId in leaving) return false
+        val talk = FailedDictationRetryManager.talkById(talkId)
         _busy.update { it + talkId }
         val result = try {
             oneAtATime.withLock {
@@ -84,8 +96,15 @@ object FailedTalkRunner {
         val words = wordsFor(result) ?: return false
         val problem = Problem(talkId, words)
         _problem.value = problem
+        val onlyNoise = FailedDictationRetryManager.wasOnlyNoise(talk, result)
+        if (onlyNoise) leaving += talkId
         scope.launch {
             delay(PROBLEM_MS)
+            // First the user reads "No words", then the talk goes away by itself.
+            if (onlyNoise) {
+                FailedDictationRetryManager.removeTalk(app, talkId)
+                leaving -= talkId
+            }
             _problem.compareAndSet(problem, null)
         }
         return false

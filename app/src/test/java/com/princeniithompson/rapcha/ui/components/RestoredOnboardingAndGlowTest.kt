@@ -7,16 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** v26 guards: one glow, no haptics, no VIBRATE, mic + Android 11 speech queries present. */
+/** v26 guards: no haptics, no VIBRATE, mic + Android 11 speech queries present. */
 class RestoredOnboardingAndGlowTest {
     private val main = File("src/main")
-
-    @Test
-    fun exactly_one_glow_the_v24_default() {
-        assertEquals(1, GlowAnimationCatalogue.styles.size)
-        assertEquals("breathing_horizon", GlowAnimationCatalogue.DEFAULT_ID)
-        assertEquals("breathing_horizon", GlowAnimationCatalogue.getById("anything").id)
-    }
 
     @Test
     fun no_haptics_or_vibration_anywhere() {

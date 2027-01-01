@@ -84,6 +84,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.princeniithompson.rapcha.data.ThemeRepository
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.DictationStats
 import com.princeniithompson.rapcha.data.RecentDictations
@@ -100,7 +101,6 @@ import com.princeniithompson.rapcha.ui.components.RapchaIcons
 import com.princeniithompson.rapcha.ui.components.RapchaTabTopBar
 import com.princeniithompson.rapcha.ui.components.overlay.CompactRecordingBar
 import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowOverlayPill
-import com.princeniithompson.rapcha.ui.components.overlay.rememberDynamicAuroraPalette
 import com.princeniithompson.rapcha.ui.expressive.AskFirstDialog
 import com.princeniithompson.rapcha.ui.expressive.Cookie12Soft
 import com.princeniithompson.rapcha.ui.expressive.CookieIcon
@@ -714,7 +714,9 @@ private fun BubbleChoicePage(
                 BubbleChromeStyle.PIXEL_GLOW -> 320.dp
             }
             CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1f)) {
-                MyApplicationTheme(darkTheme = true, dynamicColor = true) {
+                // The same look as outside: light or dark like the app.
+                val dark by ThemeRepository.isDarkTheme.collectAsState()
+                MyApplicationTheme(darkTheme = dark, dynamicColor = true) {
                     FitPreview(naturalWidth = naturalWidth) {
                         when (style) {
                             BubbleChromeStyle.ORIGINAL -> {
@@ -722,15 +724,12 @@ private fun BubbleChoicePage(
                                     transcriptText = "Hey, I'm on my way. See you in ten minutes.",
                                     isRecording = true,
                                     isPendingFinalizing = false,
-                                    isPolishing = false,
                                     elapsedSeconds = 12,
                                     audioAmplitude = 0f,
-                                    mimicTalkingWhenSilent = true,
                                     bubbleVisible = false,
                                     lowPower = isLowPower,
                                     staticPreview = true,
                                     onCancelClick = {},
-                                    onPolishClick = {},
                                     onCompleteClick = {},
                                     onLifebuoyClick = {}
                                 )
@@ -738,10 +737,7 @@ private fun BubbleChoicePage(
                             BubbleChromeStyle.COMPACT -> {
                                 CompactRecordingBar(
                                     elapsedSeconds = 7,
-                                    appName = "Listening",
-                                    palette = rememberDynamicAuroraPalette(),
                                     audioAmplitude = 0f,
-                                    mimicTalkingWhenSilent = true,
                                     bubbleVisible = false,
                                     lowPower = isLowPower,
                                     staticPreview = true,

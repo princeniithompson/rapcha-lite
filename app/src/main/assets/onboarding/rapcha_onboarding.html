@@ -115,12 +115,16 @@ body[data-step=pouch]:not(.torn) #dot{display:block}
 @media (min-aspect-ratio:1/1){#stage{right:42%}#panels{left:58%}#p-hello{padding-top:0;justify-content:center}#p-hello .grow{flex:0 0 24px}}
 .reveal{opacity:0;transform:translateY(22px) scale(.97);transition:opacity .5s var(--soft-out),transform .8s var(--spring);pointer-events:none}
 .reveal.on{opacity:1;transform:none;pointer-events:auto}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head>
 <body data-step="pouch">
 <script>
 /* runs before the first paint: the app's own colours, so nothing flashes */
 (function(){
+  /* Rapcha always moves, also when the phone has animations turned off */
+  var ask=window.matchMedia;
+  window.matchMedia=function(w){return /reduced-motion/.test(w)?{matches:false,media:w,addEventListener:function(){},removeEventListener:function(){},addListener:function(){},removeListener:function(){}}:ask.call(window,w)};
+  /* Cheap phones: draw the 3D part a little smaller from the start, so it is smooth from the first moment */
+  if((navigator.deviceMemory||8)<=4&&window.devicePixelRatio>2)try{Object.defineProperty(window,'devicePixelRatio',{value:2,configurable:true})}catch(e){}
   var q=new URLSearchParams(location.search),B=document.body,R=document.documentElement;
   var hex=/^#?[0-9a-f]{6}$/i,all=['--bg','--ring','--surf','--surf2','--on','--soft','--core','--hl','--accent','--partner','--btn','--onbtn','--pc','--onpc'];
   function set(k,v){if(typeof v==='string'&&hex.test(v)){v=v[0]==='#'?v:'#'+v;for(var i=0;i<k.length;i++)B.style.setProperty(k[i],v);if(k[0]==='--bg')R.style.background=v}}

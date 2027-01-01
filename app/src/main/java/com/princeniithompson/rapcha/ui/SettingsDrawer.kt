@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LightMode
@@ -170,9 +169,7 @@ internal fun SettingsContent(
     onOpenAccount: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onSyncProfileAndLimits: () -> Unit = {},
-    onOpenUsageDetails: () -> Unit = {},
-    systemAnimationsDisabled: Boolean = false,
-    onOpenAnimationSettings: () -> Unit = {}
+    onOpenUsageDetails: () -> Unit = {}
 ) {
     val isLargeFont = LocalDensity.current.fontScale >= 1.55f
     val usage by ApiUsageRepository.usage.collectAsState()
@@ -321,17 +318,9 @@ internal fun SettingsContent(
                 )
             }
 
-            // 2. Animations off orange card (only when phone animations are turned off)
-            if (systemAnimationsDisabled) {
-                Spacer(modifier = Modifier.height(14.dp))
-                DrawerAnimationsOffAlertCard(
-                    onClick = onOpenAnimationSettings
-                )
-            }
-
             Spacer(modifier = Modifier.height(18.dp))
 
-            // 3. Today bars (shows what is LEFT)
+            // 2. Today bars (shows what is LEFT)
             DrawerStandaloneUsageSection(
                 snapshot = usage,
                 onClick = onOpenUsageDetails
@@ -372,64 +361,6 @@ internal fun SettingsContent(
                     textAlign = TextAlign.Start
                 )
             }
-        }
-    }
-}
-
-@Composable
-internal fun DrawerAnimationsOffAlertCard(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val t = com.princeniithompson.rapcha.ui.expressive.rapchaTones()
-    val c = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(22.dp),
-        color = t.warnBox,
-        contentColor = c.onSurface,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .testTag("drawer_animations_off_alert")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            com.princeniithompson.rapcha.ui.expressive.CookieIcon(
-                icon = Icons.Rounded.ErrorOutline,
-                size = 40.dp,
-                iconSize = 20.dp,
-                container = t.warn,
-                content = t.onWarn
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = "Animations off",
-                    style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Row.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.onSurface,
-                    textAlign = TextAlign.Start
-                )
-                Text(
-                    text = "Tap to turn phone animations on.",
-                    style = com.princeniithompson.rapcha.ui.expressive.RapchaType.Small,
-                    color = c.onSurfaceVariant,
-                    textAlign = TextAlign.Start
-                )
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = "Open phone animation settings",
-                tint = t.warn,
-                modifier = Modifier.size(20.dp)
-            )
         }
     }
 }

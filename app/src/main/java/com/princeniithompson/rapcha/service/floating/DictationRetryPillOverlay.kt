@@ -1,9 +1,6 @@
 package com.princeniithompson.rapcha.service.floating
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.animation.TimeInterpolator
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -19,6 +16,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
@@ -61,6 +59,7 @@ import com.princeniithompson.rapcha.ui.expressive.RetryTalkList
 import com.princeniithompson.rapcha.ui.expressive.Tick
 import com.princeniithompson.rapcha.ui.expressive.shakeOn
 import com.princeniithompson.rapcha.ui.expressive.tick
+import com.princeniithompson.rapcha.ui.motion.SteadyMove
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,7 +118,7 @@ internal class DictationRetryPillOverlay(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var shown: Shown? = null
-    private var leaving: ValueAnimator? = null
+    private var leaving: SteadyMove? = null
 
     /** The talk the pill is about. Null when nothing or the list is shown. */
     private var pillTalkId: String? = null
@@ -388,6 +387,7 @@ internal class DictationRetryPillOverlay(
                 else -> anchor.yPx + anchor.heightPx / 2 - heightPx / 2
             }.coerceIn(top, lowest)
             windowAnimations = 0
+            standStill()
         }
     }
 
@@ -404,26 +404,22 @@ internal class DictationRetryPillOverlay(
         FailedTalkPlayer.stop()
         val fromY = now.params.y
         val travel = (110 * context.resources.displayMetrics.density).toInt()
-        leaving = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 260L
-            addUpdateListener {
-                val f = it.animatedValue as Float
-                now.root.alpha = 1f - f
-                now.params.y = fromY - (travel * f * f).toInt()
-                if (now.root.isAttachedToWindow) {
-                    runCatching { windowManager?.updateViewLayout(now.root, now.params) }
+        leaving = SteadyMove(
+            ms = 260L,
+            shape = AccelerateDecelerateInterpolator(),
+            onEnd = {
+                if (shown === now) {
+                    dismissNow()
+                    postNotification()
                 }
             }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (shown === now) {
-                        dismissNow()
-                        postNotification()
-                    }
-                }
-            })
-            start()
-        }
+        ) { f ->
+            now.root.alpha = 1f - f
+            now.params.y = fromY - (travel * f * f).toInt()
+            if (now.root.isAttachedToWindow) {
+                runCatching { windowManager?.updateViewLayout(now.root, now.params) }
+            }
+        }.start()
     }
 
     // ───────────────────────────── drag it away ─────────────────────────────
@@ -471,7 +467,7 @@ internal class DictationRetryPillOverlay(
         private var held = 0f
         private var caught = false
         private var over = false
-        private var anim: ValueAnimator? = null
+        private var anim: SteadyMove? = null
         private val smallScale: Float
 
         init {
@@ -500,6 +496,7 @@ internal class DictationRetryPillOverlay(
                 x = (circleX - sizePx / 2f).toInt()
                 y = (circleY - sizePx / 2f).toInt()
                 windowAnimations = 0
+                standStill()
             }
             circleShown = runCatching { wm.addView(circle, params) }
                 .onFailure { Log.w(TAG, "Could not show the X circle", it) }
@@ -597,11 +594,7 @@ internal class DictationRetryPillOverlay(
         /** The box went away while it was being dragged (for example a new talk started). */
         fun drop() {
             over = true
-            anim?.let {
-                it.removeAllListeners()
-                it.removeAllUpdateListeners()
-                it.cancel()
-            }
+            anim?.cancel()
             anim = null
             removeCircle()
         }
@@ -614,19 +607,10 @@ internal class DictationRetryPillOverlay(
         }
 
         private fun run(from: Float, to: Float, ms: Long, onEnd: () -> Unit = {}, step: (Float) -> Unit) {
-            anim?.let {
-                it.removeAllListeners()
-                it.removeAllUpdateListeners()
-                it.cancel()
-            }
-            anim = ValueAnimator.ofFloat(from, to).apply {
-                duration = ms
-                addUpdateListener { step(it.animatedValue as Float) }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) = onEnd()
-                })
-                start()
-            }
+            anim?.cancel()
+            anim = SteadyMove(ms, AccelerateDecelerateInterpolator(), onEnd) { f ->
+                step(from + (to - from) * f)
+            }.start()
         }
     }
 
@@ -637,11 +621,7 @@ internal class DictationRetryPillOverlay(
         drag?.drop()
         drag = null
         dragging = false
-        leaving?.let {
-            it.removeAllListeners()
-            it.removeAllUpdateListeners()
-            it.cancel()
-        }
+        leaving?.cancel()
         leaving = null
         FailedTalkPlayer.stop()
         if (old == null) return
@@ -780,8 +760,8 @@ internal class ClearCircle(context: Context) : View(context) {
     }
     private var open = 0f
     private var held = 0f
-    private var openAnim: ValueAnimator? = null
-    private var holdAnim: ValueAnimator? = null
+    private var openAnim: SteadyMove? = null
+    private var holdAnim: SteadyMove? = null
 
     fun open() {
         openAnim = animate(open, 1f, 260L, OvershootInterpolator(1.4f)) { open = it }
@@ -794,23 +774,20 @@ internal class ClearCircle(context: Context) : View(context) {
 
     fun close(after: () -> Unit) {
         openAnim?.cancel()
-        openAnim = animate(open, 0f, 170L, AccelerateInterpolator()) { open = it }.apply {
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) = after()
-            })
-        }
+        openAnim = animate(open, 0f, 170L, AccelerateInterpolator(), after) { open = it }
     }
 
-    private fun animate(from: Float, to: Float, ms: Long, how: TimeInterpolator, set: (Float) -> Unit) =
-        ValueAnimator.ofFloat(from, to).apply {
-            duration = ms
-            interpolator = how
-            addUpdateListener {
-                set(it.animatedValue as Float)
-                invalidate()
-            }
-            start()
-        }
+    private fun animate(
+        from: Float,
+        to: Float,
+        ms: Long,
+        how: TimeInterpolator,
+        after: () -> Unit = {},
+        set: (Float) -> Unit
+    ) = SteadyMove(ms, how, after) { f ->
+        set(from + (to - from) * f)
+        invalidate()
+    }.start()
 
     override fun onDraw(canvas: Canvas) {
         val size = open.coerceAtLeast(0f)

@@ -19,9 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import com.princeniithompson.rapcha.data.ToneRepository
 import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
-import com.princeniithompson.rapcha.service.floating.DynamicShieldPalette
 import com.princeniithompson.rapcha.service.floating.FloatingOverlayContent
-import com.princeniithompson.rapcha.service.floating.MultiSelectTopBarContent
 import com.princeniithompson.rapcha.service.floating.SelectedMessageItem
 import com.princeniithompson.rapcha.service.floating.TelescopeActionUiState
 import com.princeniithompson.rapcha.service.floating.TelescopeMultiSelectUiState
@@ -268,27 +266,38 @@ class ScreensGTest {
     @Test
     fun p110_highlight_select_many() = showOutside(
         name = "110_highlight_select_many",
-        check = { rule.onNodeWithTag("multiselect_top_bar_root").assertIsDisplayed() }
+        check = { rule.onNodeWithTag("multiselect_selected_list_card").assertIsDisplayed() }
     ) {
+        ToneRepository.init(ScreensCommon.app())
         val items = listOf(
             SelectedMessageItem("1", ScreensCommon.TALK_1, "talk1", 0),
             SelectedMessageItem("2", ScreensCommon.TALK_2, "talk2", 0),
             SelectedMessageItem("3", ScreensCommon.TALK_3, "talk3", 0)
         )
         Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            MultiSelectTopBarContent(
-                state = TelescopeMultiSelectUiState(
+            TelescopeWorkspaceContent(
+                state = TelescopeActionUiState(
+                    sourceText = ScreensCommon.TALK_1,
+                    isMultiSelectActive = true,
+                    selectedMessageCount = 3
+                ),
+                enabledModules = ToneRepository.modules.value.filter { it.enabled },
+                enabledLanguages = ToneRepository.languages.value.filter { it.enabled },
+                enabledTones = ToneRepository.tones.value.filter { it.enabled },
+                onSelectModule = {},
+                onSelectLanguage = {},
+                onSelectReplyLength = {},
+                onSelectTone = {},
+                onCloseCard = {},
+                onCopyResult = {},
+                onRetry = {},
+                onInsertResult = {},
+                many = TelescopeMultiSelectUiState(
                     selectedItems = items,
                     isScrollMode = false,
                     isListExpanded = true,
                     visibleCount = 3
-                ),
-                palette = DynamicShieldPalette.fromSeedArgb(0xFF0B63CE.toInt()),
-                onClose = {},
-                onToggleCountList = {},
-                onToggleScrollMode = {},
-                onRemoveItem = {},
-                onClearAll = {}
+                )
             )
         }
     }

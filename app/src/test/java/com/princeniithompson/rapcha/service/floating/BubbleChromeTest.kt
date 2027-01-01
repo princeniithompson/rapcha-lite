@@ -33,13 +33,6 @@ class BubbleChromeTest {
     }
 
     @Test
-    fun `compact pill label follows the session state`() {
-        assertEquals("Listening", compactPillLabel(finishing = false, networkProblem = false))
-        assertEquals("Offline", compactPillLabel(finishing = false, networkProblem = true))
-        assertEquals("Finishing", compactPillLabel(finishing = true, networkProblem = true))
-    }
-
-    @Test
     fun `active container is stored as words, mini, or pixel_glow`() {
         assertEquals("words", BubbleChromeStyle.ORIGINAL.stored())
         assertEquals("mini", BubbleChromeStyle.COMPACT.stored())

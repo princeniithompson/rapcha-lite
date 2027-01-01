@@ -8,6 +8,8 @@ class RapchaApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Before anything is drawn: animations run on every phone, also when the phone has them turned off.
+        com.princeniithompson.rapcha.ui.motion.AlwaysMoves.start()
         com.princeniithompson.rapcha.kitchen.KitchenHealth.watch(this)
         com.princeniithompson.rapcha.core.ApiKeyVault.init(this)
         com.princeniithompson.rapcha.data.ApiUsageRepository.init(this)

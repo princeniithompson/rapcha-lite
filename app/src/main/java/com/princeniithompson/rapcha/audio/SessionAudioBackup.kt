@@ -52,6 +52,19 @@ class SessionAudioBackup(private val context: Context) {
         private const val ORPHAN_MAX_AGE_MS = 30L * 60L * 1000L
         /** Minimum raw PCM RMS treated as active speech for end-of-talk cutoff timing. */
         internal const val SPEECH_ACTIVITY_RMS_FLOOR = 250.0
+
+        /** Shorter than this can be a tap by mistake. */
+        private const val TAP_MAX_MS = 1_200L
+
+        /** Even a very short word is longer than this. */
+        private const val TAP_MAX_SPEECH_MS = 150L
+
+        /**
+         * The user only tapped the ring and stopped again: a very short recording with almost nothing
+         * that could be a voice. It must not become a failed talk.
+         */
+        internal fun isJustATap(totalMs: Long, speechMs: Long): Boolean =
+            totalMs < TAP_MAX_MS && speechMs < TAP_MAX_SPEECH_MS
         private val fileSeq = AtomicLong(0L)
 
         /** Wraps raw 16 kHz / 16-bit / mono PCM in a standard 44-byte RIFF/WAVE container. */
@@ -243,6 +256,7 @@ class SessionAudioBackup(private val context: Context) {
     private var boostedRmsMaxValue: Double = 0.0
     private var rmsSamples: Int = 0
     private var lastSpeechByteOffset: Long = -1L
+    private var speechBytes: Long = 0L
 
     /**
      * Aligned with [TranscriptAcceptance.isNearSilent] so near-silent audio intentionally dropped
@@ -274,6 +288,14 @@ class SessionAudioBackup(private val context: Context) {
         get() = synchronized(lock) {
             if (lastSpeechByteOffset < 0L) -1L else lastSpeechByteOffset / BYTES_PER_MS
         }
+
+    /** How long something was as loud as a voice. */
+    val speechMs: Long
+        get() = synchronized(lock) { speechBytes / BYTES_PER_MS }
+
+    /** See [Companion.isJustATap]. */
+    val isJustATap: Boolean
+        get() = synchronized(lock) { isJustATap(bytesWritten / BYTES_PER_MS, speechBytes / BYTES_PER_MS) }
 
     /** Total recorded PCM duration in ms. */
     val totalDurationMs: Long
@@ -319,6 +341,7 @@ class SessionAudioBackup(private val context: Context) {
                 bytesWritten += boostedChunk.size
                 if (rawRms >= SPEECH_ACTIVITY_RMS_FLOOR) {
                     lastSpeechByteOffset = bytesWritten
+                    speechBytes += pcmChunk.size
                 }
                 rmsSum += rawRms
                 if (rawRms > rmsMaxValue) rmsMaxValue = rawRms
@@ -446,6 +469,7 @@ class SessionAudioBackup(private val context: Context) {
             boostedRmsMaxValue = 0.0
             rmsSamples = 0
             lastSpeechByteOffset = -1L
+            speechBytes = 0L
             if (existing != null && existing.exists()) existing else null
         }
     }
@@ -521,6 +545,7 @@ class SessionAudioBackup(private val context: Context) {
         boostedRmsMaxValue = 0.0
         rmsSamples = 0
         lastSpeechByteOffset = -1L
+        speechBytes = 0L
         try {
             val dir = context.cacheDir
             if (!dir.exists()) dir.mkdirs()
@@ -553,6 +578,7 @@ class SessionAudioBackup(private val context: Context) {
         boostedRmsMaxValue = 0.0
         rmsSamples = 0
         lastSpeechByteOffset = -1L
+        speechBytes = 0L
     }
 
     private fun sweepOrphanedFiles() {

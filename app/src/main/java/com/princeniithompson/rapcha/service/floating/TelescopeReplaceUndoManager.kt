@@ -9,28 +9,44 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Coordinates Magnifier (Telescope)-only full-field replacement and one-tap Undo
- * (strict 5-second maximum lifetime).
+ * Puts an answer of the one box into the text field, and swaps it back with Undo and Redo.
  *
  * Scope:
- * - Invoked ONLY when the user inserts a Telescope result (Tone, Grammar, Translate, Rewrite, etc.).
+ * - Invoked ONLY when the user taps Insert in the one box (Tone, Grammar, Translate, Reply, etc.).
  * - Normal voice dictation NEVER calls this manager and keeps its exact caret-aware append flow.
- * - On replace: snapshots the field's previous text, replaces it atomically without ever clearing
- *   the field to empty (safe for Google Keep / Samsung Notes), and arms a 5-second Undo pill.
- * - On Undo: restores the original text atomically and copies the replaced/new version to the
- *   clipboard so the user never loses the generated result.
+ * - On insert: remembers what was in the field, replaces it atomically (safe for Google Keep / Samsung
+ *   Notes), and offers Undo for 5 seconds. Also when the field was empty.
+ * - On Undo: the old text comes back and Redo is offered. Redo brings the answer back and offers Undo
+ *   again. Nothing is lost, and the clipboard stays as it is.
+ * - Only when a swap is not possible any more, the text the user wants back is copied.
  */
 object TelescopeReplaceUndoManager {
 
     private const val TAG = "TelescopeReplaceUndo"
-    /** Strict 5-second maximum lifetime for Undo and Restore pills. */
-    const val MAX_UNDO_AGE_MS = TelescopeUndoPillOverlay.AUTO_DISMISS_MS
+    /**
+     * The pill stays 5 seconds. It comes a moment after the text changed, and a tap in its last moment
+     * still counts, so the text is kept a little longer than that.
+     */
+    const val MAX_UNDO_AGE_MS = TelescopeUndoPillOverlay.AUTO_DISMISS_MS + 1_000L
 
     enum class UndoKind {
+        /** Undo: the old text comes back. */
         FIELD_REPLACE,
-        RESTORE_CARD
+
+        /** Redo: the answer comes back. */
+        REDO,
+
+        /** Restore: the closed box comes back. */
+        RESTORE_CARD,
+
+        /** Undo in the list of picked messages. */
+        PICKS
     }
 
+    /**
+     * @param originalText what comes back when the pill is tapped
+     * @param injectedText what is in the field right now
+     */
     data class UndoSnapshot(
         val id: String,
         val originalText: String,
@@ -42,16 +58,19 @@ object TelescopeReplaceUndoManager {
 
     sealed interface TelescopeInsertOutcome {
         data class ReplacedWithUndo(val snapshot: UndoSnapshot) : TelescopeInsertOutcome
-        object InsertedIntoEmptyField : TelescopeInsertOutcome
+        data class InsertedIntoEmptyField(val snapshot: UndoSnapshot) : TelescopeInsertOutcome
         object CopiedToClipboardFallback : TelescopeInsertOutcome
         data class ReplaceFailedCopiedToClipboard(val reason: String) : TelescopeInsertOutcome
         object Failed : TelescopeInsertOutcome
     }
 
     sealed interface TelescopeUndoOutcome {
-        data class RestoredAndCopiedNew(val snapshot: UndoSnapshot) : TelescopeUndoOutcome
-        data class BlockedWrongApp(val snapshot: UndoSnapshot) : TelescopeUndoOutcome
-        data class FieldUnavailableCopiedNew(val snapshot: UndoSnapshot) : TelescopeUndoOutcome
+        /** Done. [next] is for the other pill: Redo after Undo, Undo after Redo. */
+        data class Swapped(val done: UndoSnapshot, val next: UndoSnapshot) : TelescopeUndoOutcome
+
+        /** The user is in another app now. [copied] = the text he wanted is on the clipboard. */
+        data class BlockedWrongApp(val snapshot: UndoSnapshot, val copied: Boolean) : TelescopeUndoOutcome
+        data class FieldUnavailable(val snapshot: UndoSnapshot, val copied: Boolean) : TelescopeUndoOutcome
         object NothingToUndo : TelescopeUndoOutcome
     }
 
@@ -107,7 +126,8 @@ object TelescopeReplaceUndoManager {
 
     /**
      * Replaces existing text in the focused editable field with [generatedText] and arms Undo.
-     * If the field is empty or no field is focused, falls back to the standard insert / clipboard flow.
+     * If the field is empty it is inserted the normal way, and Undo makes the field empty again.
+     * If no field is focused, falls back to the standard insert / clipboard flow.
      */
     suspend fun insertOrReplaceForTelescope(
         context: Context,
@@ -149,8 +169,18 @@ object TelescopeReplaceUndoManager {
                 clearSnapshot(context)
                 val standardResult = runNormalInsert(context, cleaned)
                 when (standardResult) {
-                    is RapchaTextInserter.InsertionResult.SuccessDirect ->
-                        TelescopeInsertOutcome.InsertedIntoEmptyField
+                    is RapchaTextInserter.InsertionResult.SuccessDirect -> {
+                        val snapshot = UndoSnapshot(
+                            id = UUID.randomUUID().toString(),
+                            originalText = "",
+                            injectedText = cleaned,
+                            targetPackage = RapchaAccessibilityService.instance?.getActivePackageName().orEmpty(),
+                            createdAtMs = clock(),
+                            kind = UndoKind.FIELD_REPLACE
+                        )
+                        activeSnapshot.set(snapshot)
+                        TelescopeInsertOutcome.InsertedIntoEmptyField(snapshot)
+                    }
                     is RapchaTextInserter.InsertionResult.SuccessClipboardFallback ->
                         TelescopeInsertOutcome.CopiedToClipboardFallback
                     is RapchaTextInserter.InsertionResult.Failed ->
@@ -172,9 +202,8 @@ object TelescopeReplaceUndoManager {
     }
 
     /**
-     * Undoes the most recent magnifier replacement within the strict 5-second window:
-     * 1. Copies the replaced/new version (e.g., Romantic rewrite) to the clipboard.
-     * 2. Restores the original text back into the same app's text field atomically.
+     * Undo or Redo within 5 seconds: swaps the text in the same field of the same app. What was in the
+     * field is kept for the other pill, also when the user changed it in the meantime.
      */
     suspend fun undoReplacement(
         context: Context,
@@ -201,9 +230,6 @@ object TelescopeReplaceUndoManager {
         }
         cancelUndoNotification(context)
 
-        // Always place the injected/rewritten version onto the clipboard so it is never lost.
-        writeClipboard(context, current.injectedText)
-
         val restoreResult = try {
             val custom = restoreExecutor
             if (custom != null) {
@@ -220,17 +246,30 @@ object TelescopeReplaceUndoManager {
         }
 
         return when (restoreResult) {
-            RapchaAccessibilityService.TelescopeRestoreResult.Restored ->
-                TelescopeUndoOutcome.RestoredAndCopiedNew(current)
+            is RapchaAccessibilityService.TelescopeRestoreResult.Restored -> {
+                val next = UndoSnapshot(
+                    id = UUID.randomUUID().toString(),
+                    originalText = restoreResult.replacedText ?: current.injectedText,
+                    injectedText = current.originalText,
+                    targetPackage = current.targetPackage,
+                    createdAtMs = clock(),
+                    kind = if (current.kind == UndoKind.REDO) UndoKind.FIELD_REPLACE else UndoKind.REDO
+                )
+                activeSnapshot.set(next)
+                TelescopeUndoOutcome.Swapped(done = current, next = next)
+            }
 
             is RapchaAccessibilityService.TelescopeRestoreResult.WrongApp ->
-                TelescopeUndoOutcome.BlockedWrongApp(current)
+                TelescopeUndoOutcome.BlockedWrongApp(current, copied = copyWanted(context, current))
 
             RapchaAccessibilityService.TelescopeRestoreResult.NoTargetField,
             is RapchaAccessibilityService.TelescopeRestoreResult.Failed ->
-                TelescopeUndoOutcome.FieldUnavailableCopiedNew(current)
+                TelescopeUndoOutcome.FieldUnavailable(current, copied = copyWanted(context, current))
         }
     }
+
+    private fun copyWanted(context: Context, snapshot: UndoSnapshot): Boolean =
+        snapshot.originalText.isNotBlank() && writeClipboard(context, snapshot.originalText)
 
     private suspend fun runNormalInsert(
         context: Context,

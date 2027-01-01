@@ -493,6 +493,18 @@ object FailedDictationRetryManager {
         }
     }
 
+    /**
+     * Google answered, and there are no words in this talk. Trying again would only cost one more of
+     * the few offline uses of the day.
+     */
+    internal fun hasNoWords(result: RetryResult): Boolean =
+        result is RetryResult.Failed && result.httpCode in 200..299
+
+    /** Was it only a tap, a cough or a noise? Then the talk goes away by itself. */
+    internal fun wasOnlyNoise(talk: PendingRetryDictation?, result: RetryResult): Boolean =
+        talk != null && hasNoWords(result) &&
+            talk.audioSec * 1_000L < FloatingDictationSessionManager.SHORT_TALK_MS
+
     /** Deletes one failed talk and its audio. The other talks stay. */
     fun removeTalk(context: Context, id: String) {
         val appContext = context.applicationContext

@@ -230,11 +230,15 @@ class AdaptiveStateRecreationTest {
         )
         assertTrue(clampedLandY in 100..(1080 - 220 - 60))
 
-        // Smart dock still flips cleanly on resized displays
+        // On the small side of a foldable the box still finds the side with room.
         val topTarget = Rect(40, 120, 600, 220)
-        assertEquals(
-            com.princeniithompson.rapcha.service.floating.ActionBarDock.BOTTOM,
-            TelescopeOverlayLayoutMath.resolveSmartDock(topTarget, screenHeightPx = 1080)
+        val spot = com.princeniithompson.rapcha.service.floating.OneBoxRules.spotNextTo(
+            messageTop = topTarget.top,
+            messageBottom = topTarget.bottom,
+            top = 100,
+            bottom = 1080 - 60,
+            density = density
         )
+        assertEquals(com.princeniithompson.rapcha.service.floating.OneBoxRules.Side.BELOW, spot.side)
     }
 }

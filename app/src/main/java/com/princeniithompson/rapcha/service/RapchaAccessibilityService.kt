@@ -23,6 +23,7 @@ import com.princeniithompson.rapcha.data.DiagnosticSource
 import com.princeniithompson.rapcha.data.DiagnosticType
 import com.princeniithompson.rapcha.diagnostics.BubbleHealthLog
 import com.princeniithompson.rapcha.service.floating.FloatingTextInjector
+import com.princeniithompson.rapcha.service.floating.TextFieldPlace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -48,6 +49,11 @@ open class RapchaAccessibilityService : AccessibilityService() {
         private const val IME_KEEP_ALIVE_INTERVAL_MS = 8_000L
         private const val IME_KEEP_ALIVE_RETRY_MS = 1_000L
         private const val IME_KEEP_ALIVE_MAX_TTL_MS = 15L * 60L * 1000L
+        /** The keyboard needs a moment to slide back in. Until then it counts as open. */
+        private const val KEYBOARD_RETURN_MS = 1_200L
+
+        /** A moment for the phone before the text field is asked for the keyboard. */
+        private const val KEYBOARD_ASK_MS = 110L
         const val KEYBOARD_WATCH_MS = KeyboardSettleStateMachine.KEYBOARD_WATCH_MS
         const val EVAL_THROTTLE_MS = 40L
         var instance: RapchaAccessibilityService? = null
@@ -136,6 +142,81 @@ open class RapchaAccessibilityService : AccessibilityService() {
 
     /** v23: keyboard state already computed on the eval thread; no binder call on the caller. */
     fun isImeVisibleCached(): Boolean = lastImeWindowPresent || lastReportedKeyboardVisible == true
+
+    @Volatile
+    private var keyboardReturnsUntilMs = 0L
+
+    /**
+     * Puts the keyboard away while the user talks, or brings it back. The text field stays open, so the
+     * words still land in it. Android brings the keyboard back by itself when this service stops.
+     */
+    fun setKeyboardAway(away: Boolean): Boolean {
+        val mode = if (away) SHOW_MODE_HIDDEN else SHOW_MODE_AUTO
+        val done = try {
+            val keyboard = softKeyboardController
+            keyboard.showMode == mode || keyboard.setShowMode(mode)
+        } catch (t: Throwable) {
+            Log.w(TAG, "The keyboard could not be moved: ${t.javaClass.simpleName}")
+            false
+        }
+        if (away) {
+            keyboardReturnsUntilMs = 0L
+        } else if (done) {
+            // Without this the ring would leave and come back while the keyboard slides in.
+            keyboardReturnsUntilMs = SystemClock.elapsedRealtime() + KEYBOARD_RETURN_MS
+            mainHandler.postDelayed({ requestEvaluation() }, KEYBOARD_RETURN_MS + 50L)
+            mainHandler.postDelayed({ askFieldForKeyboard(again = true) }, KEYBOARD_ASK_MS)
+        }
+        return done
+    }
+
+    /**
+     * Many apps do not open the keyboard again by themselves. So the text field is tapped once, like a
+     * finger would do it, and the cursor goes back to the place where it was.
+     */
+    private fun askFieldForKeyboard(again: Boolean) {
+        if (isImeVisibleNow() || !hasFocusedEditableField()) return
+        val field = lastFocusedEditableNode ?: return
+        try {
+            // The user put it away again in the meantime.
+            if (softKeyboardController.showMode == SHOW_MODE_HIDDEN) return
+            val from = field.textSelectionStart
+            val to = field.textSelectionEnd
+            val length = field.text?.length ?: 0
+            field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (from in 0..length && to in from..length) {
+                mainHandler.postDelayed({ putCursorBack(field, from, to, length) }, KEYBOARD_ASK_MS)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "The text field could not be tapped: ${t.javaClass.simpleName}")
+        }
+        if (again) mainHandler.postDelayed({ askFieldForKeyboard(again = false) }, KEYBOARD_ASK_MS * 4)
+    }
+
+    private fun putCursorBack(field: AccessibilityNodeInfo, from: Int, to: Int, length: Int) {
+        try {
+            // New words came in the meantime: the cursor is right where it is.
+            if (!field.refresh() || (field.text?.length ?: 0) != length) return
+            if (field.textSelectionStart == from && field.textSelectionEnd == to) return
+            field.performAction(
+                AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, from)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, to)
+                }
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** A talk that was cut off must never leave the phone without a keyboard. */
+    private fun makeSureKeyboardIsBack() {
+        try {
+            val keyboard = softKeyboardController
+            if (keyboard.showMode == SHOW_MODE_HIDDEN) keyboard.setShowMode(SHOW_MODE_AUTO)
+        } catch (_: Throwable) {
+        }
+    }
 
     /** v23: ask the eval thread for a fresh keyboard/focus evaluation (non-blocking). */
     fun requestEvaluation() {
@@ -237,6 +318,7 @@ open class RapchaAccessibilityService : AccessibilityService() {
 
         ensureEvalWorker()
         registerServiceReceivers()
+        makeSureKeyboardIsBack()
 
         if (serviceInfo == null) {
             val info = AccessibilityServiceInfo()
@@ -410,7 +492,8 @@ open class RapchaAccessibilityService : AccessibilityService() {
 
         try {
             val sessionProtected = FloatingBubbleService.instance?.isBubbleSessionActive() == true ||
-                FloatingBubbleManager.isRecording.value
+                FloatingBubbleManager.isRecording.value ||
+                started < keyboardReturnsUntilMs
             screenInteractive = isScreenInteractive()
             val deviceLocked = isDeviceLocked()
             if (KeyboardVisibilityGuard.shouldSuppressForDeviceState(screenInteractive, deviceLocked) &&
@@ -1422,7 +1505,8 @@ open class RapchaAccessibilityService : AccessibilityService() {
     }
 
     sealed interface TelescopeRestoreResult {
-        object Restored : TelescopeRestoreResult
+        /** [replacedText] = what was in the field a moment ago, so it can be brought back too. */
+        data class Restored(val replacedText: String? = null) : TelescopeRestoreResult
         data class WrongApp(val expectedPackage: String, val actualPackage: String) : TelescopeRestoreResult
         object NoTargetField : TelescopeRestoreResult
         data class Failed(val reason: String) : TelescopeRestoreResult
@@ -1521,15 +1605,12 @@ open class RapchaAccessibilityService : AccessibilityService() {
      * Magnifier (Telescope)-only Undo restoration using the exact same Method ABC keyboard pipeline
      * (P1 -> P2 -> P3) so Google Keep / Samsung Notes also persist the restored original text.
      * Verifies the user is still in [expectedPackage] so Undo can never overwrite another app.
+     * An empty [originalText] makes the field empty again: that is what was there before.
      */
     open suspend fun restoreOriginalTextForTelescope(
         originalText: String,
         expectedPackage: String
     ): TelescopeRestoreResult {
-        if (originalText.isBlank()) {
-            return TelescopeRestoreResult.Failed("Original text is blank")
-        }
-
         val targetNode = getActiveEditableNode()
         if (targetNode != null) {
             try {
@@ -1559,7 +1640,9 @@ open class RapchaAccessibilityService : AccessibilityService() {
         if (targetNode == null && liveCurrentText == null) {
             return TelescopeRestoreResult.NoTargetField
         }
-        val currentLen = (liveCurrentText ?: nodeCurrentText).length
+        val replaced = liveCurrentText ?: nodeCurrentText
+        if (originalText.isBlank()) return emptyFieldAgain(targetNode, replaced)
+        val currentLen = replaced.length
 
         // Priority 1 (Method ABC): API 33+ AccessibilityInputConnection
         val p1 = replaceWithAccessibilityInputConnection(
@@ -1568,14 +1651,14 @@ open class RapchaAccessibilityService : AccessibilityService() {
         )
         if (p1 == true) {
             Log.i(TAG, "Telescope P1 undo restored original text (pkg=$currentPkg, len=${originalText.length})")
-            return TelescopeRestoreResult.Restored
+            return TelescopeRestoreResult.Restored(replaced)
         }
 
         // Priority 2 (Method ABC): Companion IME
         val p2 = if (p1 == null) replaceWithCompanionIme(originalText) else null
         if (p2 == true) {
             Log.i(TAG, "Telescope P2 undo restored original text (pkg=$currentPkg, len=${originalText.length})")
-            return TelescopeRestoreResult.Restored
+            return TelescopeRestoreResult.Restored(replaced)
         }
 
         // Priority 3: Non-empty two-step ACTION_SET_TEXT fallback
@@ -1583,12 +1666,33 @@ open class RapchaAccessibilityService : AccessibilityService() {
             val restored = writeReplacementAndVerify(targetNode, originalText)
             if (restored) {
                 Log.i(TAG, "Telescope P3 undo restored original text (pkg=$currentPkg, len=${originalText.length})")
-                return TelescopeRestoreResult.Restored
+                return TelescopeRestoreResult.Restored(replaced)
             }
         }
 
         Log.w(TAG, "Telescope undo restore failed across P1/P2/P3 (pkg=$currentPkg)")
         return TelescopeRestoreResult.Failed("Could not restore original text into field")
+    }
+
+    /** Undo of an answer that went into an empty field: the field gets empty again. */
+    private suspend fun emptyFieldAgain(node: AccessibilityNodeInfo?, replaced: String): TelescopeRestoreResult {
+        if (replaced.isEmpty()) return TelescopeRestoreResult.Restored(replaced)
+        if (replaceWithAccessibilityInputConnection(newText = "", knownFullLength = replaced.length) == true) {
+            return TelescopeRestoreResult.Restored(replaced)
+        }
+        val nothing = android.os.Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+        }
+        val done = try {
+            node?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, nothing) == true
+        } catch (_: Throwable) {
+            false
+        }
+        return if (done) {
+            TelescopeRestoreResult.Restored(replaced)
+        } else {
+            TelescopeRestoreResult.Failed("The field could not be emptied")
+        }
     }
 
     /**
@@ -2083,6 +2187,41 @@ open class RapchaAccessibilityService : AccessibilityService() {
         return dm.widthPixels to dm.heightPixels
     }
 
+    /** Where the text field was when [captureVisibleTextNodes] looked at the screen last. */
+    @Volatile
+    internal var textField: TextFieldPlace? = null
+        private set
+
+    private fun rememberTextField(bounds: Rect?) {
+        val keyboard = FloatingBubbleManager.imeWindowState.value
+        textField = bounds?.let {
+            TextFieldPlace(
+                bounds = Rect(it),
+                keyboardTopPx = if (keyboard.isVisible && hasVisibleImeWindow()) keyboard.topPx else 0,
+                seenAtMs = SystemClock.elapsedRealtime()
+            )
+        }
+    }
+
+    /** The phone was turned: the old place counts no more. */
+    fun forgetTextField() {
+        textField = null
+    }
+
+    /** An answer went in, so the text field may have more lines now. Looks where it is. */
+    suspend fun lookAtTextFieldAgain() = withContext(Dispatchers.Default) {
+        try {
+            val place = Rect()
+            getActiveEditableNode()?.let { node ->
+                node.refresh()
+                node.getBoundsInScreen(place)
+            }
+            if (!place.isEmpty) rememberTextField(place)
+        } catch (t: Throwable) {
+            Log.w(TAG, "The text field could not be read: ${t.javaClass.simpleName}")
+        }
+    }
+
     /**
      * Single-shot snapshot of visible text nodes in active application window(s) for
      * Telescope drag-to-select and Multi-Select modes.
@@ -2130,12 +2269,18 @@ open class RapchaAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            return com.princeniithompson.rapcha.service.floating.ScreenTextSnapshot.extractFromRoots(
+            val fields = ArrayList<Rect>(2)
+            val nodes = com.princeniithompson.rapcha.service.floating.ScreenTextSnapshot.extractFromRoots(
                 roots = roots,
                 ignoredPackage = null,
                 screenWidth = screenW,
-                screenHeight = screenH
+                screenHeight = screenH,
+                onTextField = { fields.add(it) }
             )
+            rememberTextField(
+                com.princeniithompson.rapcha.service.floating.ScreenTextSnapshot.lowestTextField(fields, screenH)
+            )
+            return nodes
         } catch (t: Throwable) {
             Log.w(TAG, "captureVisibleTextNodes failed cleanly: ${t.javaClass.simpleName}")
             return emptyList()

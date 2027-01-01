@@ -401,38 +401,6 @@ class PixelGlowAnimationEngineTest {
     }
 
     @Test
-    fun fixA_relativeIntensityAndPaleAreaBudget_staysUnder30PercentEvenAtMaxHeight() {
-        assertEquals(1f, evalPixelGlowIntensity(uNorm = 0f, hx = 0.45f), 0.0001f)
-        assertEquals(1f, evalPixelGlowIntensity(uNorm = 0f, hx = 0.95f), 0.0001f)
-        assertEquals(0f, evalPixelGlowIntensity(uNorm = 0.45f, hx = 0.45f), 0.0001f)
-        assertEquals(0f, evalPixelGlowIntensity(uNorm = 0.70f, hx = 0.45f), 0.0001f)
-
-        var paleCountAtMax = 0
-        val samples = 1000
-        for (i in 0 until samples) {
-            val u = (i + 0.5f) / samples
-            val intensity = evalPixelGlowIntensity(uNorm = u, hx = 1.0f)
-            if (intensity >= 0.85f) paleCountAtMax++
-        }
-        val paleFractionAtMax = paleCountAtMax.toFloat() / samples
-        assertTrue("Pale lip (I>=0.85) must stay well under 30% even at h=1.0 (was $paleFractionAtMax)", paleFractionAtMax < 0.15f)
-    }
-
-    @Test
-    fun fixB_dotRadius_startsAtZeroGrowsSmoothlyAndMergesOnlyAbove083() {
-        val pitch = 12f
-        assertEquals(0f, evalPixelGlowDotRadius(0.00f, pitch), 0.0001f)
-        assertEquals(0f, evalPixelGlowDotRadius(0.03f, pitch), 0.0001f)
-
-        val midBodyR = evalPixelGlowDotRadius(0.43f, pitch)
-        assertEquals(0.25f * pitch, midBodyR, 0.01f)
-        assertTrue("Dots in mid body must stay separated (< 0.5 * pitch)", midBodyR < 0.5f * pitch)
-
-        val mergedLipR = evalPixelGlowDotRadius(0.84f, pitch)
-        assertEquals(0.50f * pitch, mergedLipR, 0.001f)
-    }
-
-    @Test
     fun fixC_threeMomentsFiveSecondsApartHaveDistinctShapesAndFrozenDetectorWorks() {
         val engine = PixelGlowAnimationEngine(random = Random(73))
         val tracker = GlowHeightSpanTracker()

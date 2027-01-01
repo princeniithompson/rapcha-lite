@@ -1,6 +1,7 @@
 package com.princeniithompson.rapcha.service.floating
 
 import android.graphics.Rect
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlin.math.hypot
@@ -242,14 +243,24 @@ object ScreenTextSnapshot {
     }
 
     /**
+     * The text field the words will go into: the lowest one. A field that fills the page (a notes app)
+     * does not count, because nothing could stay above it.
+     */
+    fun lowestTextField(fields: List<Rect>, screenHeight: Int): Rect? =
+        fields.filter { it.height() < screenHeight * 45 / 100 && it.top in 1 until screenHeight }.maxByOrNull { it.top }
+
+    /**
      * Traverses active application window roots once and extracts up to [MAX_VISIBLE_TEXT_NODES]
      * visible text nodes. Recycles all intermediate child nodes (callers own the passed [roots]).
+     *
+     * @param onTextField gets the place of every text field on the way, so the box can stay above it
      */
     fun extractFromRoots(
         roots: List<AccessibilityNodeInfo>,
         ignoredPackage: String? = null,
         screenWidth: Int,
-        screenHeight: Int
+        screenHeight: Int,
+        onTextField: ((Rect) -> Unit)? = null
     ): List<ScreenTextNode> {
         if (roots.isEmpty()) return emptyList()
         val collected = ArrayList<ScreenTextNode>(64)
@@ -274,10 +285,23 @@ object ScreenTextSnapshot {
 
                     val childCount = try { node.childCount } catch (_: Throwable) { 0 }
                     val className = try { node.className?.toString() } catch (_: Throwable) { null }
-                    val rawText = try { node.text?.toString()?.trim().orEmpty() } catch (_: Throwable) { "" }
+                    val isField = try { node.isEditable } catch (_: Throwable) { false }
+                    if (isField && onTextField != null) {
+                        val place = Rect()
+                        try { node.getBoundsInScreen(place) } catch (_: Throwable) { place.setEmpty() }
+                        if (place.width() > 0 && place.height() > 0) onTextField(place)
+                    }
+                    // "Message" in an empty text field is only a hint. It is nothing the user can pick.
+                    val isHint = isField && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        try { node.isShowingHintText } catch (_: Throwable) { false }
+                    val rawText = if (isHint) {
+                        ""
+                    } else {
+                        try { node.text?.toString()?.trim().orEmpty() } catch (_: Throwable) { "" }
+                    }
                     val candidateText = if (rawText.isNotEmpty()) {
                         rawText
-                    } else if (childCount == 0 && !isDecorativeNonTextClass(className)) {
+                    } else if (childCount == 0 && !isHint && !isDecorativeNonTextClass(className)) {
                         // Leaf-only fallback for custom text views exposing contentDescription
                         try { node.contentDescription?.toString()?.trim().orEmpty() } catch (_: Throwable) { "" }
                     } else {

@@ -40,9 +40,9 @@ class AccuracyLoggingV33Test {
     }
 
     @Test
-    fun versionIsLean34() {
-        assertEquals(35, BuildConfig.VERSION_CODE)
-        assertEquals("lean-35", BuildConfig.VERSION_NAME)
+    fun versionIsLean37() {
+        assertEquals(37, BuildConfig.VERSION_CODE)
+        assertEquals("lean-37", BuildConfig.VERSION_NAME)
     }
 
     @Test

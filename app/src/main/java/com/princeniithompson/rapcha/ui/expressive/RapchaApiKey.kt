@@ -117,6 +117,7 @@ import androidx.compose.ui.unit.sp
 import com.princeniithompson.rapcha.data.ThemeRepository
 import com.princeniithompson.rapcha.service.autokey.AutoKeyPhase
 import com.princeniithompson.rapcha.service.floating.FloatingOverlayLifecycleOwner
+import com.princeniithompson.rapcha.service.floating.standStill
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
 import kotlin.math.PI
 import kotlin.math.exp
@@ -1394,6 +1395,7 @@ class KeyWorkWindow(
             // 112 dp: under the browser's address bar, so the user can see that the page is from Google.
             y = if (top) (112 * app.resources.displayMetrics.density).toInt() else 0
             windowAnimations = 0
+            standStill()
             // The cover also goes behind the status bar and the navigation bar.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) fitInsetsTypes = 0
         }

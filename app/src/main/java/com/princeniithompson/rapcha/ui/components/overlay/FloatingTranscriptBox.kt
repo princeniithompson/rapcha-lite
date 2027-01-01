@@ -3,106 +3,81 @@ package com.princeniithompson.rapcha.ui.components.overlay
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.princeniithompson.rapcha.ui.expressive.RapchaType
 
 /**
- * Fixed 2-line (`38.dp`) live transcript viewport that rolls smoothly upwards like movie end
- * credits whenever speech wraps onto a new line.
- *
- * Locking the viewport height keeps the bubble rock-steady from 0 words to long dictations and
- * avoids repeated Android WindowManager relayouts on low-end devices.
+ * The words while the user talks: always two lines (one line when the phone is held sideways with the
+ * keyboard open). New lines roll up from below. The height never changes, so the box stands still.
  */
 @Composable
-fun FloatingTranscriptBox(
+internal fun FloatingTranscriptBox(
     transcriptText: String,
     cursorAlphaProvider: () -> Float,
-    palette: AuroraColorPalette,
+    colors: TalkColors,
     scrollState: ScrollState,
+    modifier: Modifier = Modifier,
     staticPreview: Boolean = false,
-    compactSingleLine: Boolean = false,
-    modifier: Modifier = Modifier
+    compactSingleLine: Boolean = false
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (compactSingleLine) 22.dp else 38.dp) // 1 compact line in landscape+IME, 2 crisp lines otherwise
-            .padding(end = 42.dp) // Clears the docked top-right lifebuoy notch cleanly
+            .height(if (compactSingleLine) WordsSizes.ONE_LINE_DP.dp else WordsSizes.TWO_LINES_DP.dp)
+            .padding(end = 42.dp) // free place for the ring in the corner
             .verticalScroll(scrollState, enabled = !staticPreview),
         contentAlignment = Alignment.TopStart
     ) {
         if (transcriptText.isBlank()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .height(16.dp)
-                        .graphicsLayer { alpha = cursorAlphaProvider() }
-                        .clip(CircleShape)
-                        .background(palette.primaryVibrant)
-                )
-                Spacer(modifier = Modifier.width(7.dp))
-                Text(
-                    text = "Listening — speak now...",
-                    style = TextStyle(
-                        color = Color(0xA6E2E8F0),
-                        fontSize = 14.sp,
-                        lineHeight = 19.sp,
-                        fontFamily = FontFamily.SansSerif,
-                        fontWeight = FontWeight.Normal,
-                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        shadow = Shadow(
-                            color = Color(0xB3000000),
-                            blurRadius = 4f
-                        )
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            // Nothing said yet: only the writing mark. The light and the red dot show that it listens.
+            Box(
+                Modifier
+                    .padding(top = 2.dp)
+                    .size(width = 2.5.dp, height = 17.dp)
+                    .graphicsLayer { alpha = cursorAlphaProvider() }
+                    .background(colors.main, CircleShape)
+            )
         } else {
             Text(
                 text = transcriptText,
-                style = TextStyle(
-                    color = Color(0xFFFFFFFF),
-                    fontSize = 14.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Normal,
-                    lineHeight = 19.sp,
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    shadow = Shadow(
-                        color = Color(0xCC000000),
-                        offset = Offset(0f, 1f),
-                        blurRadius = 5f
-                    )
-                ),
+                style = RapchaType.Row.copy(fontSize = 15.sp, lineHeight = WordsSizes.LINE_SP.sp),
+                color = colors.text,
                 modifier = Modifier.fillMaxWidth()
             )
         }
     }
+}
+
+/**
+ * The inside of the Words box. Together these always add up to the same height as before (101 dp, or
+ * 70 dp when the phone is held sideways), so the box itself never changes its size.
+ */
+internal object WordsSizes {
+    const val LINE_SP = 20
+    const val TWO_LINES_DP = 40
+    const val ONE_LINE_DP = 20
+    const val GAP_DP = 7
+    const val GAP_SIDEWAYS_DP = 6
+    const val BUTTON_ROW_DP = 34
+    const val PADDING_DP = 10
+    const val PADDING_SIDEWAYS_DP = 5
+
+    /** ✕ and ✓ are a little higher than their row. The free place around them makes that possible. */
+    const val COOKIE_DP = 40
+    const val COOKIE_SIDEWAYS_DP = 38
+
+    const val BOX_HEIGHT_DP = PADDING_DP * 2 + TWO_LINES_DP + GAP_DP + BUTTON_ROW_DP
+    const val BOX_HEIGHT_SIDEWAYS_DP = PADDING_SIDEWAYS_DP * 2 + ONE_LINE_DP + GAP_SIDEWAYS_DP + BUTTON_ROW_DP
 }

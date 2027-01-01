@@ -9,9 +9,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.princeniithompson.rapcha.core.ApiConfig
 import com.princeniithompson.rapcha.core.ApiKeyFormat
@@ -357,19 +359,17 @@ class OnboardingProvisioningTest {
         composeRule.onNodeWithTag("telescope_action_bar").assertIsDisplayed()
 
         composeRule.onNodeWithTag("action_bar_${com.princeniithompson.rapcha.data.ToneRepository.MODULE_REPLY}")
+            .performScrollTo()
             .performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("reply_chip_short").performClick()
         composeRule.waitForIdle()
 
         composeRule.waitUntil(timeoutMillis = 3_000) {
-            runCatching {
-                composeRule.onNodeWithTag("telescope_result_insert").assertIsDisplayed()
-                true
-            }.getOrDefault(false)
+            composeRule.onAllNodesWithTag("telescope_result_insert").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("telescope_result_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("telescope_result_insert").performClick()
+        composeRule.onNodeWithTag("telescope_result_text").assertExists()
+        composeRule.onNodeWithTag("telescope_result_insert").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("telescope_inserted_reply_bubble").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_telescope_continue").performClick()

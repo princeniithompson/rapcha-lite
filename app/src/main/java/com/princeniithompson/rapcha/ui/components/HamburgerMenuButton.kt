@@ -40,10 +40,16 @@ import com.princeniithompson.rapcha.ui.expressive.RapchaMotion
 import com.princeniithompson.rapcha.ui.expressive.RapchaType
 import com.princeniithompson.rapcha.ui.expressive.rememberShortTap
 import com.princeniithompson.rapcha.ui.expressive.shortTap
-import com.princeniithompson.rapcha.ui.protection.SystemAnimationStatus
 
 // Vivid notification red with 4.83:1 WCAG AA contrast against pure white text in both Light & Dark themes
 private val AlertBadgeRed = Color(0xFFDC2626)
+
+/** What stands in the red badge. Nothing when there is nothing to tell. */
+internal fun alertBadge(count: Int): String = when {
+    count <= 0 -> ""
+    count > 99 -> "99+"
+    else -> count.toString()
+}
 
 /**
  * Shared top-bar Hamburger menu button used across Home, Dictionary, and Modules.
@@ -56,7 +62,7 @@ fun HamburgerMenuButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val badgeText = SystemAnimationStatus.formatBadgeCount(alertCount)
+    val badgeText = alertBadge(alertCount)
     val a11yDescription = if (alertCount > 0) {
         val word = if (alertCount == 1) "alert" else "alerts"
         "Open menu, $alertCount $word"

@@ -159,7 +159,9 @@ class ScreensETest {
     @Test
     fun p058_menu_animations_off() = launchMain(validKey = true, animationsOff = true) {
         openMenu()
-        rule.onNodeWithTag("drawer_animations_off_alert").assertIsDisplayed()
+        // Rapcha always moves, so there is no warning any more and the menu looks like always.
+        rule.onNodeWithTag("drawer_animations_off_alert").assertDoesNotExist()
+        rule.onNodeWithTag("drawer_profile_card").assertIsDisplayed()
         ScreensCommon.captureScreen("058_menu_animations_off")
     }
 

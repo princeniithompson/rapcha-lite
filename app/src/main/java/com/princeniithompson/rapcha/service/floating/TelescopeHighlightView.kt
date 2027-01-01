@@ -95,6 +95,7 @@ internal class TelescopeHighlightOverlay(private val context: Context) {
             x = 0
             y = 0
             windowAnimations = 0
+            standStill()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES

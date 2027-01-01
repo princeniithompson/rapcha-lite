@@ -223,7 +223,9 @@ object ExpandedOverlayLayoutMath {
         userDraggedInSession: Boolean,
         hasSavedCustomFloatPos: Boolean,
         savedFloatXRatio: Float,
-        savedFloatYRatio: Float
+        savedFloatYRatio: Float,
+        /** The user put the keyboard away while talking: the box goes down to where the keyboard was. */
+        keyboardAway: Boolean = false
     ): ExpandedOverlayPlacement {
         val safeW = screenWidthPx.coerceAtLeast(1)
         val safeH = screenHeightPx.coerceAtLeast(1)
@@ -248,7 +250,7 @@ object ExpandedOverlayLayoutMath {
             topInsetPx = safeTop,
             bottomInsetPx = safeBottom
         )
-        val validImeTop = if (imeTopPx in (safeTop + 1) until safeH) imeTopPx else 0
+        val validImeTop = if (!keyboardAway && imeTopPx in (safeTop + 1) until safeH) imeTopPx else 0
         val maxYAboveIme = if (validImeTop > 0) {
             minOf(fullBounds.maxY, (validImeTop - safeGap - height).coerceAtLeast(fullBounds.minY))
         } else {
@@ -270,7 +272,9 @@ object ExpandedOverlayLayoutMath {
                 rx to ry
             }
             startAboveKeyboard -> {
-                val targetY = if (validImeTop > 0) {
+                val targetY = if (keyboardAway) {
+                    fullBounds.maxY
+                } else if (validImeTop > 0) {
                     (validImeTop - height - safeGap).coerceIn(fullBounds.minY, maxYAboveIme)
                 } else {
                     (safeH * 0.56f).toInt().coerceIn(fullBounds.minY, maxYAboveIme)
@@ -285,7 +289,9 @@ object ExpandedOverlayLayoutMath {
                 rx to ry
             }
             else -> {
-                val targetY = if (validImeTop > 0) {
+                val targetY = if (keyboardAway) {
+                    fullBounds.maxY
+                } else if (validImeTop > 0) {
                     (validImeTop - height - safeGap).coerceIn(fullBounds.minY, maxYAboveIme)
                 } else {
                     fullBounds.minY

@@ -24,6 +24,7 @@ import com.princeniithompson.rapcha.core.ApiConfig
 import com.princeniithompson.rapcha.data.ConnectionState
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.DiagnosticType
+import com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager
 import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
 import com.princeniithompson.rapcha.service.floating.DictationAlerts
 import com.princeniithompson.rapcha.service.floating.FailedDictationRetryManager
@@ -67,6 +68,9 @@ class FloatingBubbleService : Service() {
         const val ACTION_RESTORE = "com.princeniithompson.rapcha.action.RESTORE_BUBBLE"
         const val ACTION_REPAIR_A11Y = "com.princeniithompson.rapcha.action.REPAIR_A11Y"
         const val EXTRA_START_SOURCE = "start_source"
+
+        /** Undo and Redo come a moment after the text changed. */
+        private const val SWAP_PILL_COMES_MS = 260L
 
         var instance: FloatingBubbleService? = null
             private set
@@ -415,74 +419,52 @@ class FloatingBubbleService : Service() {
         )
     }
 
+    /** Insert in the one box: the answer goes into the text field, and Undo comes. */
     private fun onTelescopeInsertText(generatedText: String) {
         val text = generatedText.trim()
         if (text.isEmpty()) return
         serviceScope.launch {
-            when (
-                val outcome = com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager
-                    .insertOrReplaceForTelescope(this@FloatingBubbleService, text)
-            ) {
-                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.ReplacedWithUndo -> {
-                    if (::overlayWindowManager.isInitialized) {
-                        overlayWindowManager.showTelescopeUndoPill(
-                            snapshot = outcome.snapshot,
-                            onUndoClicked = { snapshotId -> handleTelescopeUndoClicked(snapshotId) },
-                            onDismissedWithoutUndo = { snapshotId ->
-                                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager
-                                    .expireSnapshotIfMatching(snapshotId)
-                            }
-                        )
-                    }
-                }
-                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.InsertedIntoEmptyField -> {
-                    if (::overlayWindowManager.isInitialized) {
-                        overlayWindowManager.dismissTelescopeUndoPill()
-                    }
-                }
-                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.CopiedToClipboardFallback -> {
-                    Toast.makeText(
-                        this@FloatingBubbleService,
-                        "Copied to clipboard (no active text field)",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.ReplaceFailedCopiedToClipboard -> {
-                    Toast.makeText(
-                        this@FloatingBubbleService,
-                        "Could not replace text — copied to clipboard",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeInsertOutcome.Failed -> {
-                    Toast.makeText(
-                        this@FloatingBubbleService,
-                        "Could not insert text",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+            when (val outcome = TelescopeReplaceUndoManager.insertOrReplaceForTelescope(this@FloatingBubbleService, text)) {
+                is TelescopeReplaceUndoManager.TelescopeInsertOutcome.ReplacedWithUndo -> offerSwap(outcome.snapshot)
+                is TelescopeReplaceUndoManager.TelescopeInsertOutcome.InsertedIntoEmptyField -> offerSwap(outcome.snapshot)
+                TelescopeReplaceUndoManager.TelescopeInsertOutcome.CopiedToClipboardFallback,
+                is TelescopeReplaceUndoManager.TelescopeInsertOutcome.ReplaceFailedCopiedToClipboard ->
+                    say("Copied. Now paste it where you want.")
+                TelescopeReplaceUndoManager.TelescopeInsertOutcome.Failed -> say("That did not work. Try again.")
             }
         }
     }
 
-    private fun handleTelescopeUndoClicked(snapshotId: String) {
+    /**
+     * Shows Undo or Redo just above the text field. First the field gets a moment to grow with its new
+     * text, and the pill from before gets the time to slide out.
+     */
+    private suspend fun offerSwap(snapshot: TelescopeReplaceUndoManager.UndoSnapshot) {
+        if (!::overlayWindowManager.isInitialized) return
+        delay(SWAP_PILL_COMES_MS)
+        RapchaAccessibilityService.instance?.lookAtTextFieldAgain()
+        overlayWindowManager.showTelescopeUndoPill(
+            snapshot = snapshot,
+            onUndoClicked = { id -> swapBack(id) },
+            onDismissedWithoutUndo = { id -> TelescopeReplaceUndoManager.expireSnapshotIfMatching(id) }
+        )
+    }
+
+    /** Undo or Redo was tapped: the texts change places, and the other pill comes. */
+    private fun swapBack(snapshotId: String) {
         serviceScope.launch {
-            val outcome = com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager
-                .undoReplacement(this@FloatingBubbleService, snapshotId)
-            val toastMsg = when (outcome) {
-                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeUndoOutcome.RestoredAndCopiedNew ->
-                    "Original text restored • New version copied"
-                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeUndoOutcome.BlockedWrongApp ->
-                    "Switched apps — new version copied to clipboard"
-                is com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeUndoOutcome.FieldUnavailableCopiedNew ->
-                    "Text field closed — new version copied to clipboard"
-                com.princeniithompson.rapcha.service.floating.TelescopeReplaceUndoManager.TelescopeUndoOutcome.NothingToUndo -> null
-            }
-            if (toastMsg != null) {
-                Toast.makeText(this@FloatingBubbleService, toastMsg, Toast.LENGTH_SHORT).show()
+            when (val outcome = TelescopeReplaceUndoManager.undoReplacement(this@FloatingBubbleService, snapshotId)) {
+                is TelescopeReplaceUndoManager.TelescopeUndoOutcome.Swapped -> offerSwap(outcome.next)
+                is TelescopeReplaceUndoManager.TelescopeUndoOutcome.BlockedWrongApp ->
+                    say(if (outcome.copied) "Copied. Now paste it where you want." else "That did not work.")
+                is TelescopeReplaceUndoManager.TelescopeUndoOutcome.FieldUnavailable ->
+                    say(if (outcome.copied) "Copied. Now paste it where you want." else "That did not work.")
+                TelescopeReplaceUndoManager.TelescopeUndoOutcome.NothingToUndo -> Unit
             }
         }
     }
+
+    private fun say(words: String) = Toast.makeText(this, words, Toast.LENGTH_SHORT).show()
 
     fun onAlwaysOnScreenChanged(enabled: Boolean) {
         if (!componentsReady()) return
@@ -949,6 +931,8 @@ class FloatingBubbleService : Service() {
         pixelGlowExitDeferred = null
         overlayWindowManager.overlayRecording.value = true
         overlayWindowManager.overlayTranscript.value = ""
+        // Without this the box starts with the time of the last talk.
+        overlayWindowManager.overlayElapsedSeconds.value = 0
         overlayWindowManager.overlayAudioAmplitude.value = 0f
         overlayWindowManager.overlaySpeechBandDb.value = null
 
@@ -1040,17 +1024,18 @@ class FloatingBubbleService : Service() {
     private fun onConfirmClicked() {
         if (overlayWindowManager.overlayPendingFinalizing.value) return
 
-        // If the user hasn't said anything (no captured speech and no transcript), dismiss immediately
-        // with NO finishing animation instead of running a pointless finalize wait or swipe.
+        // Nothing was said, or it was only a tap: nothing to wait for. The box still closes the way it
+        // always closes, so stopping never looks like a mistake.
         if (!sessionManager.hasSpeechToProcess) {
             stopVoiceTyping(endedReason = "silent_complete")
-            resetAndCollapse(skipFinishAnimation = true)
+            resetAndCollapse()
             return
         }
 
         val estimatedProcessingSec = sessionManager.estimateFinishProcessingSec()
         overlayWindowManager.overlayRecheckingRoughTalk.value = false
         overlayWindowManager.overlayPendingFinalizing.value = true
+        overlayWindowManager.bringKeyboardBack()
         FloatingBubbleManager.setRecordingState(false)
         overlayWindowManager.overlayRecording.value = false
 
@@ -1128,9 +1113,15 @@ class FloatingBubbleService : Service() {
 
         if (rawTranscript.isBlank()) {
             sessionLimitAutoFinish = false
-            resetAndCollapse(skipFinishAnimation = true)
+            resetAndCollapse {
+                // First the box closes, then Retry comes.
+                savedRetryForSession?.let { showFailedDictationRetryPill(it) }
+            }
             if (savedRetryForSession != null) {
-                showFailedDictationRetryPill(savedRetryForSession)
+                // Retry comes as soon as the box is closed.
+            } else if (sessionManager.lastTalkHadNoWords) {
+                // A tap, a cough or a noise. Nothing is lost, so no warning.
+                sessionManager.confirmFinalTextSaved(saved = true)
             } else if (sessionManager.sessionBytesSent > 32_000L || sessionManager.localBackupBytes > 32_000L) {
                 sessionManager.confirmFinalTextSaved(saved = false)
                 DictationAlerts.finalTextLost(this)
@@ -1204,7 +1195,7 @@ class FloatingBubbleService : Service() {
                 }
                 sessionLimitAutoFinish = false
             } finally {
-                resetAndCollapse(skipFinishAnimation = false)
+                resetAndCollapse()
             }
         }
     }
@@ -1214,7 +1205,7 @@ class FloatingBubbleService : Service() {
      * glowing rainbow finishes swiping out the right edge and fading to alpha 0, then collapses
      * the overlay window.
      */
-    private fun triggerPixelGlowSwipeOutAndCollapse() {
+    private fun triggerPixelGlowSwipeOutAndCollapse(closed: () -> Unit) {
         if (pixelGlowCollapseJob?.isActive == true) return
         overlayWindowManager.overlayPendingFinalizing.value = true
         val exitDone = CompletableDeferred<Unit>()
@@ -1240,6 +1231,7 @@ class FloatingBubbleService : Service() {
             }
             overlayWindowManager.updateOverlayVisibility(isSessionActive = false)
             RapchaAccessibilityService.instance?.requestEvaluation()
+            closed()
         }
     }
 
@@ -1282,12 +1274,18 @@ class FloatingBubbleService : Service() {
         pendingCompletionTimeoutJob = null
         stopVoiceTyping(endedReason = "user_cancelled")
         Toast.makeText(this, "Voice typing cancelled", Toast.LENGTH_SHORT).show()
-        resetAndCollapse(skipFinishAnimation = true)
+        resetAndCollapse()
     }
 
-    private fun resetAndCollapse(skipFinishAnimation: Boolean = false) {
+    /**
+     * The talk is over. The box closes with its own animation, and then [closed] runs.
+     * @param skipFinishAnimation true only for real trouble, when the box must go at once
+     */
+    private fun resetAndCollapse(skipFinishAnimation: Boolean = false, closed: () -> Unit = {}) {
         RapchaAccessibilityService.instance?.disarmInputConnectionKeepAlive()
         overlayWindowManager.overlayRecording.value = false
+        // The keyboard comes back while the box closes, not after it.
+        overlayWindowManager.bringKeyboardBack()
         pendingCompletionTimeoutJob?.cancel()
         pendingCompletionTimeoutJob = null
 
@@ -1295,13 +1293,22 @@ class FloatingBubbleService : Service() {
         connectionLostAlertSent = false
         sessionLimitAutoFinish = false
 
-        val isPixelGlowExpanded = FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW &&
-            overlayWindowManager.overlayExpanded.value
-        if (!skipFinishAnimation && isPixelGlowExpanded) {
-            triggerPixelGlowSwipeOutAndCollapse()
+        if (!skipFinishAnimation && overlayWindowManager.overlayExpanded.value) {
+            if (FloatingBubbleManager.bubbleChrome.value == BubbleChromeStyle.PIXEL_GLOW) {
+                triggerPixelGlowSwipeOutAndCollapse(closed)
+            } else {
+                overlayWindowManager.fadeBoxAway {
+                    collapseNow()
+                    closed()
+                }
+            }
             return
         }
+        collapseNow()
+        closed()
+    }
 
+    private fun collapseNow() {
         pixelGlowCollapseJob?.cancel()
         pixelGlowCollapseJob = null
         pixelGlowExitDeferred?.cancel()

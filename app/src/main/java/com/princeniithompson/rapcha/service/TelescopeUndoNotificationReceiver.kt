@@ -30,15 +30,12 @@ class TelescopeUndoNotificationReceiver : BroadcastReceiver() {
                     context = appContext,
                     snapshotId = snapshotId
                 )
-                val toastMsg = when (outcome) {
-                    is TelescopeReplaceUndoManager.TelescopeUndoOutcome.RestoredAndCopiedNew ->
-                        "Original text restored • New version copied"
-                    is TelescopeReplaceUndoManager.TelescopeUndoOutcome.BlockedWrongApp ->
-                        "Switched apps — new version copied to clipboard"
-                    is TelescopeReplaceUndoManager.TelescopeUndoOutcome.FieldUnavailableCopiedNew ->
-                        "Text field closed — new version copied to clipboard"
-                    TelescopeReplaceUndoManager.TelescopeUndoOutcome.NothingToUndo -> null
+                val copied = when (outcome) {
+                    is TelescopeReplaceUndoManager.TelescopeUndoOutcome.BlockedWrongApp -> outcome.copied
+                    is TelescopeReplaceUndoManager.TelescopeUndoOutcome.FieldUnavailable -> outcome.copied
+                    else -> false
                 }
+                val toastMsg = if (copied) "Copied. Now paste it where you want." else null
                 if (toastMsg != null) {
                     Toast.makeText(appContext, toastMsg, Toast.LENGTH_SHORT).show()
                 }

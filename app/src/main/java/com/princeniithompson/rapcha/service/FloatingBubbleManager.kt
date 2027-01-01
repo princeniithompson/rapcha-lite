@@ -556,7 +556,13 @@ object FloatingBubbleManager {
         FloatingBubbleService.instance?.onFieldFocusChanged(isFocused)
     }
 
+    /** When somebody looked at [focusedFieldBounds] last. */
+    @Volatile
+    var focusedFieldSeenAtMs: Long = 0L
+        private set
+
     fun notifyFocusedFieldBounds(bounds: Rect?) {
+        focusedFieldSeenAtMs = SystemClock.elapsedRealtime()
         val sanitized = if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
             Rect(bounds)
         } else {

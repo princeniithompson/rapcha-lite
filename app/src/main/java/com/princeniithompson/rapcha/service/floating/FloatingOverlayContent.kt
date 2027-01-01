@@ -14,34 +14,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.princeniithompson.rapcha.data.ThemeRepository
 import com.princeniithompson.rapcha.service.A11yRepairKind
 import com.princeniithompson.rapcha.service.FloatingBubbleManager
 import com.princeniithompson.rapcha.ui.components.FloatingDictationPopup
-import com.princeniithompson.rapcha.ui.components.GlowAnimationCatalogue
 import com.princeniithompson.rapcha.ui.components.overlay.CompactRecordingBar
 import com.princeniithompson.rapcha.ui.components.overlay.FloatingCollapsedBubble
 import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowFinishSignal
 import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowOverlayPill
-import com.princeniithompson.rapcha.ui.components.overlay.rememberDynamicAuroraPalette
-import com.princeniithompson.rapcha.ui.components.overlay.toDangerPalette
+import com.princeniithompson.rapcha.ui.components.overlay.comesFromRing
 import com.princeniithompson.rapcha.ui.theme.MyApplicationTheme
 
-/** Label shown under the timer in the compact pill. */
-internal fun compactPillLabel(finishing: Boolean, networkProblem: Boolean): String = when {
-    finishing -> "Finishing"
-    networkProblem -> "Offline"
-    else -> "Listening"
-}
-
 /**
- * Overlay tree. While a session is open it shows the active bubble:
- * - Words ([BubbleChromeStyle.ORIGINAL]): the original v24 notched container with the
- *   Breathing Horizon glow, the live transcript and Cancel | Complete.
- * - Mini ([BubbleChromeStyle.COMPACT]): the compact pill with the same glow.
- * - Pixel Glow ([BubbleChromeStyle.PIXEL_GLOW]): the voice-reactive blue radial-glow pill.
- * Otherwise the collapsed lifebuoy bubble. The glow follows the voice level and stops
- * animating while the window is hidden ([bubbleVisible] false).
- * The system font scale is pinned to 1 here so the bubble keeps its shape at any font size.
+ * Overlay tree. While a session is open it shows the chosen talking box:
+ * - Words ([BubbleChromeStyle.ORIGINAL]): two lines of text, ✕, the time and ✓. The ring sits in its corner.
+ * - Mini ([BubbleChromeStyle.COMPACT]): ✕, the time, ✓.
+ * - Pixel Glow ([BubbleChromeStyle.PIXEL_GLOW]): the long box above the keyboard.
+ * Otherwise the collapsed lifebuoy bubble.
+ *
+ * All three have the same voice light and the same colours, light or dark like the app. The light
+ * follows the voice and stops while the window is hidden ([bubbleVisible] false).
+ * The system font scale is pinned to 1 here so the boxes keep their size at any font size.
  */
 @Composable
 fun FloatingOverlayContent(
@@ -63,6 +56,8 @@ fun FloatingOverlayContent(
     lowPower: Boolean = false,
     isDockedAboveKeyboard: Boolean = false,
     compactLandscape: Boolean = false,
+    keyboardAway: Boolean = false,
+    onKeyboardClick: (() -> Unit)? = null,
     onRepairClick: () -> Unit = {},
     onRingClick: () -> Unit,
     onCancelClick: () -> Unit,
@@ -73,8 +68,9 @@ fun FloatingOverlayContent(
     onDragEnd: () -> Unit
 ) {
     val density = LocalDensity.current
+    val dark by ThemeRepository.isDarkTheme.collectAsState()
     CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1f)) {
-        MyApplicationTheme(darkTheme = true, dynamicColor = true) {
+        MyApplicationTheme(darkTheme = dark, dynamicColor = true) {
             val savedChrome by FloatingBubbleManager.bubbleChrome.collectAsState()
             val activeChrome = chrome ?: savedChrome
             val fillWidth = isExpanded && (
@@ -84,21 +80,19 @@ fun FloatingOverlayContent(
             val rootModifier = if (fillWidth) Modifier.fillMaxWidth().wrapContentHeight() else Modifier.wrapContentSize()
             Box(modifier = rootModifier) {
                 if (isExpanded) {
-                    val problem by FloatingBubbleManager.isNetworkProblem.collectAsState()
+                    val offline by FloatingBubbleManager.isNetworkProblem.collectAsState()
                     when (activeChrome) {
                         BubbleChromeStyle.ORIGINAL -> {
                             FloatingDictationPopup(
+                                modifier = Modifier.comesFromRing(isSnappedToRight),
                                 transcriptText = transcript,
                                 isRecording = recording,
                                 isPendingFinalizing = pendingFinalizing,
-                                isPolishing = false,
                                 elapsedSeconds = elapsedSeconds,
                                 audioAmplitude = audioAmplitude,
-                                glowStyleId = GlowAnimationCatalogue.DEFAULT_ID,
                                 bubbleVisible = bubbleVisible,
                                 lowPower = lowPower,
                                 onCancelClick = onCancelClick,
-                                onPolishClick = {},
                                 onCompleteClick = onCompleteClick,
                                 onLifebuoyClick = onRingClick,
                                 onDragStart = onDragStart,
@@ -108,15 +102,12 @@ fun FloatingOverlayContent(
                             )
                         }
                         BubbleChromeStyle.COMPACT -> {
-                            val base = rememberDynamicAuroraPalette()
-                            val palette = if (problem) base.toDangerPalette() else base
                             CompactRecordingBar(
+                                modifier = Modifier.comesFromRing(isSnappedToRight),
                                 elapsedSeconds = elapsedSeconds,
-                                appName = compactPillLabel(pendingFinalizing, problem),
-                                glowStyleId = GlowAnimationCatalogue.DEFAULT_ID,
-                                palette = palette,
                                 audioAmplitude = audioAmplitude,
                                 processing = pendingFinalizing,
+                                offline = offline,
                                 bubbleVisible = bubbleVisible,
                                 lowPower = lowPower,
                                 onCancel = onCancelClick,
@@ -130,10 +121,7 @@ fun FloatingOverlayContent(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(
-                                        horizontal = 0.dp,
-                                        vertical = BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_V_DP.dp
-                                    ),
+                                    .padding(vertical = BubbleChromeGeometry.PIXEL_GLOW_DOCK_PADDING_V_DP.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 PixelGlowOverlayPill(
@@ -147,6 +135,10 @@ fun FloatingOverlayContent(
                                     onFinishExitComplete = onFinishExitComplete,
                                     lowPower = lowPower,
                                     bubbleVisible = bubbleVisible,
+                                    offline = offline,
+                                    keyboardAway = keyboardAway,
+                                    opensFromRight = isSnappedToRight,
+                                    onKeyboardClick = onKeyboardClick,
                                     onKeyboardOrCancelClick = onCancelClick,
                                     onCompleteClick = onCompleteClick,
                                     onDragStart = onDragStart,

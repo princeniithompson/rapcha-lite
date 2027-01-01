@@ -82,7 +82,6 @@ import com.princeniithompson.rapcha.service.VocabularySpeechHelper
 import com.princeniithompson.rapcha.service.autokey.AutoKeyPhase
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.ui.protection.DeviceProtectionManager
-import com.princeniithompson.rapcha.ui.protection.SystemAnimationStatus
 import com.princeniithompson.rapcha.ui.screens.AccountScreen
 import com.princeniithompson.rapcha.ui.screens.AppSettingsScreen
 import com.princeniithompson.rapcha.ui.screens.DictionaryScreen
@@ -220,10 +219,6 @@ fun VoiceTypingScreen(
     val deviceHealthStatus = remember(resumeTick, drawerState.isOpen, showSettingsScreen) {
         DeviceProtectionManager.collectStatus(context)
     }
-    val systemAnimationsDisabled = remember(resumeTick, drawerState.isOpen, showSettingsScreen) {
-        SystemAnimationStatus.isSystemAnimationsDisabled(context)
-    }
-    val drawerAlertCount = if (systemAnimationsDisabled) 1 else 0
 
     LaunchedEffect(autoKeyState.needsAccessibility) {
         if (autoKeyState.needsAccessibility) {
@@ -675,13 +670,6 @@ fun VoiceTypingScreen(
                                     drawerState.close()
                                     showUsageDetailsScreen = true
                                 }
-                            },
-                            systemAnimationsDisabled = systemAnimationsDisabled,
-                            onOpenAnimationSettings = {
-                                scope.launch {
-                                    drawerState.close()
-                                    SystemAnimationStatus.openReduceAnimationsSettings(context)
-                                }
                             }
                         )
                     }
@@ -725,7 +713,6 @@ fun VoiceTypingScreen(
                                     activeVocabCandidateId = candidateId
                                     showVocabReviewScreen = true
                                 },
-                                drawerAlertCount = drawerAlertCount,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(innerPadding)
@@ -740,7 +727,6 @@ fun VoiceTypingScreen(
                                     activeVocabCandidateId = candidateId
                                     showVocabReviewScreen = true
                                 },
-                                drawerAlertCount = drawerAlertCount,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(innerPadding)
@@ -749,7 +735,6 @@ fun VoiceTypingScreen(
                         MainScreenTab.MODULES -> {
                             ModulesScreen(
                                 onOpenMenu = openMenu,
-                                drawerAlertCount = drawerAlertCount,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(innerPadding)

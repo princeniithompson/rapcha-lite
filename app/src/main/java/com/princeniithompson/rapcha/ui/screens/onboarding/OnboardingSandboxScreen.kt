@@ -626,16 +626,13 @@ fun OnboardingSandboxScreen(
                                     transcriptText = liveBubbleTranscript,
                                     isRecording = isRecordingActive,
                                     isPendingFinalizing = isFinalizing,
-                                    isPolishing = false,
                                     elapsedSeconds = elapsedSeconds,
                                     audioAmplitude = liveAmplitude,
-                                    showPolish = false,
                                     onCancelClick = {
                                         stopAllRecorders("sandbox_cancel")
                                         liveBubbleTranscript = ""
                                         stepStage = 2
                                     },
-                                    onPolishClick = {},
                                     onCompleteClick = {
                                         if (isFinalizing) return@FloatingDictationPopup
                                         if (usingGeminiLive) {

@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import com.princeniithompson.rapcha.R
 import com.princeniithompson.rapcha.service.A11yRepairKind
+import com.princeniithompson.rapcha.ui.motion.SteadyMove
 import com.princeniithompson.rapcha.ui.theme.getAppDynamicColorScheme
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -113,6 +114,7 @@ internal class IdleBubbleNativeView(
     var isTelescopeMode: Boolean = false
         private set
 
+    private var touchMove: SteadyMove? = null
     private val pressInterpolator = DecelerateInterpolator(1.5f)
     private val releaseInterpolator = OvershootInterpolator(1.6f)
     private val revealPopInterpolator = OvershootInterpolator(1.15f)
@@ -304,7 +306,7 @@ internal class IdleBubbleNativeView(
      */
     fun startRevealAnimation(durationMs: Long = 150L, onComplete: () -> Unit = {}) {
         cancelVisibilityAnimation(snapVisible = false)
-        animate().cancel()
+        touchMove?.cancel()
         scaleX = 1f
         scaleY = 1f
         alpha = 1f
@@ -380,13 +382,12 @@ internal class IdleBubbleNativeView(
         durationMs: Long,
         springRelease: Boolean = false
     ) {
-        animate().cancel()
-        animate()
-            .scaleX(targetScale)
-            .scaleY(targetScale)
-            .setDuration(durationMs)
-            .setInterpolator(if (springRelease) releaseInterpolator else pressInterpolator)
-            .start()
+        touchMove?.cancel()
+        val from = scaleX
+        touchMove = SteadyMove(durationMs, if (springRelease) releaseInterpolator else pressInterpolator) { t ->
+            scaleX = from + (targetScale - from) * t
+            scaleY = scaleX
+        }.start()
     }
 
     private fun updateContentDescription() {
@@ -422,7 +423,7 @@ internal class IdleBubbleNativeView(
                     isDragging = true
                     removeCallbacks(longPressRunnable)
                     // Keep scale strictly 1.0f while aiming so lens center aligns pixel-for-pixel.
-                    animate().cancel()
+                    touchMove?.cancel()
                     scaleX = 1f
                     scaleY = 1f
                     refreshDynamicMagnifierColors()
@@ -615,7 +616,7 @@ internal class IdleBubbleNativeView(
     fun release() {
         cancelVisibilityAnimation(snapVisible = false)
         removeCallbacks(longPressRunnable)
-        animate().cancel()
+        touchMove?.cancel()
         iconBitmap?.recycle()
         iconBitmap = null
     }
