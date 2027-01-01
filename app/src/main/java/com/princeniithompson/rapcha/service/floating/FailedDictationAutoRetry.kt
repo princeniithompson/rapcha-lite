@@ -8,6 +8,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.princeniithompson.rapcha.data.ApiUsageRepository
+import com.princeniithompson.rapcha.service.FloatingBubbleManager
 import com.princeniithompson.rapcha.service.FloatingBubbleService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -137,10 +138,12 @@ internal object FailedDictationAutoRetry {
         }
     }
 
-    /** Not while the user talks, not with the screen off, and not with the last few daily uses. */
+    /** Not while the user talks or plays sideways, not with the screen off, and not with the last few daily uses. */
     private fun isGoodMoment(app: Context): Boolean {
         val service = FloatingBubbleService.instance ?: return false
         if (service.isBubbleSessionActive()) return false
+        // A game or a video: nothing may pop up there. The talk waits until the phone is upright or the keyboard opens.
+        if (!FloatingBubbleManager.mayRestOnScreen() && !FloatingBubbleManager.isKeyboardVisible.value) return false
         if (FailedDictationRetryManager.isRetrying.value) return false
         val power = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
         if (power?.isInteractive == false) return false

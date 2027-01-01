@@ -118,6 +118,31 @@ object FloatingNotificationManager {
             .build()
     }
 
+    /** The same standing notification, while the ring waits for internet. "Turn on" opens Android's own switches. */
+    fun buildInternetOffNotification(context: Context): Notification {
+        val openApp = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val turnOn = PendingIntent.getActivity(
+            context,
+            102,
+            InternetWatch.switchPage(),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setContentTitle("Internet is off")
+            .setContentText("The ring comes back when you turn it on")
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentIntent(openApp)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(0, "Turn on", turnOn)
+            .build()
+    }
+
     fun postRestoreNotification(context: Context) {
         if (!canPostNotifications(context)) return
         createChannel(context)

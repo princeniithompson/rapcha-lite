@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -85,11 +87,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.princeniithompson.rapcha.data.CustomVocabularyRepository
 import com.princeniithompson.rapcha.data.DictationStats
 import com.princeniithompson.rapcha.data.RecentDictations
+import com.princeniithompson.rapcha.service.FloatingBubbleManager
 import com.princeniithompson.rapcha.service.floating.BubbleChromeStyle
 import com.princeniithompson.rapcha.service.floating.DevicePerformanceTier
 import com.princeniithompson.rapcha.service.floating.FailedDictationRetryManager
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.HomeCarouselPolicy
+import com.princeniithompson.rapcha.service.floating.InternetWatch
 import com.princeniithompson.rapcha.ui.components.AdaptiveContentMaxWidth
 import com.princeniithompson.rapcha.ui.components.FloatingDictationPopup
 import com.princeniithompson.rapcha.ui.components.RapchaIcons
@@ -171,7 +175,10 @@ fun HomeScreen(
 
     val newsWaits = com.princeniithompson.rapcha.kitchen.KitchenLink.state.collectAsState().value.news.isNotEmpty()
     val listState = rememberLazyListState()
+    val internetOff by FloatingBubbleManager.isInternetOff.collectAsState()
+    val hidesWhenOffline by FloatingBubbleManager.hideWhenOffline.collectAsState()
     val alertKinds = buildList {
+        if (internetOff && hidesWhenOffline) add("internet_off")
         if (apiKeyMissingOrInvalid) add("api_key")
         if (keepAwakeNeedsFix) add("keep_awake")
     }
@@ -250,6 +257,30 @@ fun HomeScreen(
                         ) {
                             alertKinds.forEachIndexed { idx, kind ->
                                 when (kind) {
+                                    "internet_off" -> {
+                                        RapchaRow(
+                                            icon = Icons.Rounded.WifiOff,
+                                            title = "Internet is off",
+                                            line = "The ring comes back when you turn it on",
+                                            index = idx,
+                                            count = alertKinds.size,
+                                            cookie = tones.warnBox,
+                                            cookieInk = tones.warn,
+                                            onClick = { InternetWatch.openSwitchPage(context) },
+                                            modifier = Modifier.testTag("home_internet_off_banner"),
+                                            // With big text the words need the room. A tap on the row does the same.
+                                            trailing = if (LocalDensity.current.fontScale > 1.15f) null else {
+                                                {
+                                                    FixPill(
+                                                        text = "Turn on",
+                                                        icon = Icons.Rounded.Wifi,
+                                                        onClick = { InternetWatch.openSwitchPage(context) },
+                                                        modifier = Modifier.testTag("home_internet_off_cta")
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
                                     "api_key" -> {
                                         RapchaRow(
                                             icon = Icons.Rounded.Key,

@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import com.princeniithompson.rapcha.data.DiagnosticType
+import com.princeniithompson.rapcha.service.floating.RingRules
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +46,8 @@ object FloatingBubbleManager {
     const val KEY_BUBBLE_CHROME = "bubble_chrome_style"
     private const val KEY_BUBBLE_ENABLED = "bubble_enabled"
     private const val KEY_ALWAYS_ON_SCREEN = "bubble_always_on_screen"
+    private const val KEY_HIDE_IN_LANDSCAPE = "bubble_hide_in_landscape"
+    private const val KEY_HIDE_WHEN_OFFLINE = "bubble_hide_when_offline"
     private const val KEY_PIXEL_GLOW_START_ABOVE_KEYBOARD = "pixel_glow_start_above_keyboard"
 
     private val _isBubbleEnabled = MutableStateFlow(false)
@@ -52,6 +55,67 @@ object FloatingBubbleManager {
 
     private val _isAlwaysOnScreen = MutableStateFlow(false)
     val isAlwaysOnScreen: StateFlow<Boolean> = _isAlwaysOnScreen.asStateFlow()
+
+    private val _hideInLandscape = MutableStateFlow(true)
+    /** Sideways the ring does not rest on the screen. The keyboard still brings it. On from the start. */
+    val hideInLandscape: StateFlow<Boolean> = _hideInLandscape.asStateFlow()
+
+    private val _hideWhenOffline = MutableStateFlow(true)
+    /** Without mobile data and Wi-Fi the ring does not come. On from the start. */
+    val hideWhenOffline: StateFlow<Boolean> = _hideWhenOffline.asStateFlow()
+
+    private val _isSideways = MutableStateFlow(false)
+    val isSideways: StateFlow<Boolean> = _isSideways.asStateFlow()
+
+    private val _isInternetOff = MutableStateFlow(false)
+    /** True when the bubble runs and the phone has no connection at all. */
+    val isInternetOff: StateFlow<Boolean> = _isInternetOff.asStateFlow()
+    @Volatile
+    private var ringSwitchesLoaded = false
+
+    /** False when the phone is sideways and "Hide in landscape" is on. */
+    fun mayRestOnScreen(): Boolean = RingRules.mayRest(_isSideways.value, _hideInLandscape.value)
+
+    /** "Always on", the way the ring feels it right now: sideways it takes a break. */
+    fun restsOnScreen(): Boolean = _isAlwaysOnScreen.value && mayRestOnScreen()
+
+    /** Returns true when the phone was really turned. */
+    internal fun setSideways(sideways: Boolean): Boolean {
+        val turned = _isSideways.value != sideways
+        _isSideways.value = sideways
+        return turned
+    }
+
+    /** Asks Android one more time. Without a running bubble there is nothing to hold back. */
+    internal fun isInternetReallyOff(): Boolean = FloatingBubbleService.instance?.isInternetReallyOff() ?: _isInternetOff.value
+
+    internal fun setInternetOff(off: Boolean) {
+        _isInternetOff.value = off
+    }
+
+    fun loadRingSwitches(context: Context) {
+        if (ringSwitchesLoaded) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        _hideInLandscape.value = prefs.getBoolean(KEY_HIDE_IN_LANDSCAPE, true)
+        _hideWhenOffline.value = prefs.getBoolean(KEY_HIDE_WHEN_OFFLINE, true)
+        ringSwitchesLoaded = true
+    }
+
+    fun setHideInLandscape(context: Context, enabled: Boolean) {
+        ringSwitchesLoaded = true
+        _hideInLandscape.value = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_HIDE_IN_LANDSCAPE, enabled).apply()
+        FloatingBubbleService.instance?.onRingRulesChanged()
+    }
+
+    fun setHideWhenOffline(context: Context, enabled: Boolean) {
+        ringSwitchesLoaded = true
+        _hideWhenOffline.value = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_HIDE_WHEN_OFFLINE, enabled).apply()
+        FloatingBubbleService.instance?.onHideWhenOfflineChanged(enabled)
+    }
 
     private val _pixelGlowStartAboveKeyboard = MutableStateFlow(true)
     /**
@@ -173,6 +237,7 @@ object FloatingBubbleManager {
         _isAlwaysOnScreen.value = prefs.getBoolean(KEY_ALWAYS_ON_SCREEN, false)
         _pixelGlowStartAboveKeyboard.value = prefs.getBoolean(KEY_PIXEL_GLOW_START_ABOVE_KEYBOARD, true)
         pixelGlowStartAboveKeyboardLoaded = true
+        loadRingSwitches(context)
         loadBubbleChrome(context)
         initialized = true
         checkPermissions(context)
@@ -234,6 +299,9 @@ object FloatingBubbleManager {
     }
 
     fun setAlwaysOnScreen(context: Context, enabled: Boolean) {
+        loadRingSwitches(context)
+        // Turning on "Always on" also turns on "Hide in landscape". The user can turn it off again.
+        if (enabled && !_isAlwaysOnScreen.value && !_hideInLandscape.value) setHideInLandscape(context, true)
         _isAlwaysOnScreen.value = enabled
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

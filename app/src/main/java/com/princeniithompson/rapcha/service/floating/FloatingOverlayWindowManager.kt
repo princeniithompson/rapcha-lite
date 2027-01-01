@@ -188,6 +188,10 @@ class FloatingOverlayWindowManager(private val context: Context) {
     val overlayExpanded = MutableStateFlow(false)
     val overlayShrunk = MutableStateFlow(false)
     val overlayBubbleVisible = MutableStateFlow(false)
+
+    /** Called each time the ring comes or goes. */
+    var onRingShownChanged: (() -> Unit)? = null
+    private val uprightHeight = UprightHeight()
     /** Live transcript for the Words bubble. */
     val overlayTranscript = MutableStateFlow("")
     /** 0..1 voice level that drives the glow. */
@@ -225,13 +229,69 @@ class FloatingOverlayWindowManager(private val context: Context) {
             (telescopeMultiSelectOverlay?.isShowing == true)
     }
 
-    fun shouldBeVisible(): Boolean {
-        return overlayRecording.value ||
-            overlayExpanded.value ||
-            overlayPendingFinalizing.value ||
-            FloatingBubbleManager.isKeyboardVisible.value ||
-            FloatingBubbleManager.isAlwaysOnScreen.value ||
-            A11yWatchdog.repairKind.value != A11yRepairKind.NONE
+    fun shouldBeVisible(): Boolean = RingRules.shouldShow(
+        busy = isRingBusy(),
+        keyboard = FloatingBubbleManager.isKeyboardVisible.value,
+        alwaysOn = FloatingBubbleManager.isAlwaysOnScreen.value,
+        needsRepair = A11yWatchdog.repairKind.value != A11yRepairKind.NONE,
+        sideways = FloatingBubbleManager.isSideways.value,
+        hideSideways = FloatingBubbleManager.hideInLandscape.value,
+        internetOff = FloatingBubbleManager.isInternetOff.value,
+        hideWhenOff = FloatingBubbleManager.hideWhenOffline.value,
+        isHere = isRingHere()
+    )
+
+    /** Talking, writing the text, or a module is open. Then no rule may take the ring away. */
+    private fun isRingBusy(): Boolean = overlayRecording.value ||
+        overlayExpanded.value ||
+        overlayPendingFinalizing.value ||
+        isTelescopeOverlayActive()
+
+    private fun isRingHere(): Boolean = overlayView?.visibility == View.VISIBLE && !isConcealing
+
+    /** The ring that says "fix me" follows "Hide in landscape" too, so it never lands on a game. */
+    fun repairWantsRing(): Boolean =
+        A11yWatchdog.repairKind.value != A11yRepairKind.NONE && FloatingBubbleManager.mayRestOnScreen()
+
+    /** The internet is off and the ring is not here yet: it has to wait. Asks Android one more time to be sure. */
+    private fun mustWaitForInternet(): Boolean {
+        val mayCome = RingRules.mayCome(
+            internetOff = FloatingBubbleManager.isInternetOff.value,
+            hideWhenOff = FloatingBubbleManager.hideWhenOffline.value,
+            isHere = isRingHere(),
+            busy = isRingBusy()
+        )
+        if (mayCome || !FloatingBubbleManager.isInternetReallyOff()) return false
+        BubbleHealthLog.cancelShowOpportunity(context, BubbleHealthLog.HIDE_INTERNET_OFF)
+        return true
+    }
+
+    /**
+     * The phone was turned, the internet came back, or a switch was changed. Brings the ring, or takes it away.
+     * During a talk or while a module is open nothing happens: when it ends, [updateOverlayVisibility] looks again.
+     */
+    fun onRingRulesChanged() {
+        fun apply() {
+            val root = overlayView ?: return
+            if (isRingBusy()) return
+            if (shouldBeVisible()) {
+                if (isRingHere()) return
+                if (!root.isAttachedToWindow) attachWithRetry("ring_rules")
+                prepareCollapsedAwakeLayout(commitLayout = false)
+                revealBubble(root)
+                resetInactivityTimer(keepShrunk = false)
+            } else if (isRingHere()) {
+                mainHandler.removeCallbacks(shrinkRunnable)
+                dragSnapHandler.cancel()
+                wasHalfTuckedAtTouchDown = false
+                concealBubble(
+                    root,
+                    if (FloatingBubbleManager.mayRestOnScreen()) BubbleHealthLog.HIDE_NO_IME_AFTER_SETTLE
+                    else BubbleHealthLog.HIDE_IN_LANDSCAPE
+                )
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply() else mainHandler.post { apply() }
     }
 
     private fun createFontWeightSafeContext(base: Context): Context {
@@ -327,6 +387,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
         val density = context.resources.displayMetrics.density
         val (screenWidth, screenHeight) = resolveScreenSizePx()
         lastDisplaySizePx = screenWidth to screenHeight
+        FloatingBubbleManager.setSideways(screenWidth > screenHeight)
         val windowSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
 
         val initialY = dragSnapHandler.resolveYForWindow(
@@ -494,6 +555,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                         onComplete = {
                             syncIdleBubbleState()
                             resetInactivityTimer(keepShrunk = false)
+                            onRingRulesChanged()
                         }
                     )
                 }
@@ -509,6 +571,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
 
         overlayRoot = rootContainer
         idleBubbleView = nativeIdle
+        // A new view counts as visible. It is not "here" yet, so the rules below decide.
+        rootContainer.visibility = View.GONE
         overlayView = rootContainer
         syncIdleBubbleState()
 
@@ -583,7 +647,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                 val wasRepairing = previousRepairKind != A11yRepairKind.NONE
                 previousRepairKind = kind
                 syncIdleBubbleState()
-                if (kind != A11yRepairKind.NONE) {
+                if (repairWantsRing()) {
                     val root = overlayView ?: return@collect
                     if (!root.isAttachedToWindow) {
                         attachWithRetry("a11y_repair")
@@ -592,9 +656,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
                         prepareCollapsedAwakeLayout(commitLayout = false)
                     }
                     revealBubble(root)
-                } else if (wasRepairing &&
+                } else if (wasRepairing && kind == A11yRepairKind.NONE &&
                     !FloatingBubbleManager.isKeyboardVisible.value &&
-                    !FloatingBubbleManager.isAlwaysOnScreen.value &&
+                    !FloatingBubbleManager.restsOnScreen() &&
                     !overlayRecording.value &&
                     !overlayExpanded.value
                 ) {
@@ -975,7 +1039,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
                     !isSessionActive &&
                     !overlayRecording.value &&
                     !overlayExpanded.value &&
-                    A11yWatchdog.repairKind.value == A11yRepairKind.NONE
+                    !repairWantsRing()
                 ) {
                     dismissTelescopeWorkspace()
                     dragSnapHandler.cancel()
@@ -1473,6 +1537,13 @@ class FloatingOverlayWindowManager(private val context: Context) {
 
         dragSnapHandler.cancel()
 
+        val sideways = screenW > screenH
+        val turned = FloatingBubbleManager.setSideways(sideways)
+        val heightFromBefore = if (turned) uprightHeight.turned(sideways, dragSnapHandler.savedY) else null
+        if (heightFromBefore != null && heightFromBefore != dragSnapHandler.savedY) {
+            dragSnapHandler.savePreferences(dragSnapHandler.isSnappedToRight, heightFromBefore, null)
+        }
+
         val lp = layoutParams
         val view = overlayView
         if (lp != null && view != null && !isTelescopeDragging) {
@@ -1480,7 +1551,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
             if (!overlayExpanded.value) {
                 val windowSize = (BubbleChromeGeometry.IDLE_WINDOW_SIZE_DP * density).toInt()
                 val (nextX, nextY) = CollapsedBubbleBoundsMath.clampForDisplayChange(
-                    currentY = lp.y,
+                    currentY = heightFromBefore ?: lp.y,
                     windowSizePx = windowSize,
                     screenWidthPx = screenW,
                     screenHeightPx = screenH,
@@ -1516,6 +1587,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
         }
 
         telescopeActionOverlay?.reclampForDisplayChange()
+        if (turned) onRingRulesChanged()
     }
 
     private fun resolveSafeVerticalInsetsPx(): Pair<Int, Int> {
@@ -1831,6 +1903,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
     private fun setViewVisibilityImmediate(view: View, visible: Boolean, reason: String? = null) {
         view.visibility = if (visible) View.VISIBLE else View.GONE
         overlayBubbleVisible.value = visible
+        onRingShownChanged?.invoke()
         setOverlayRendering(visible && overlayExpanded.value)
         if (!visible && reason != null) {
             lastHideReason = reason
@@ -1999,8 +2072,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
         fun apply() {
             val root = overlayView ?: return
             if (!FloatingBubbleManager.isKeyboardVisible.value &&
-                !FloatingBubbleManager.isAlwaysOnScreen.value &&
-                A11yWatchdog.repairKind.value == A11yRepairKind.NONE &&
+                !FloatingBubbleManager.restsOnScreen() &&
+                !repairWantsRing() &&
                 !overlayRecording.value &&
                 !overlayExpanded.value
             ) {
@@ -2035,8 +2108,8 @@ class FloatingOverlayWindowManager(private val context: Context) {
     fun onKeyboardVisibilityChanged(isVisible: Boolean, isSessionActive: Boolean) {
         fun apply() {
             val root = overlayView ?: return
-            val repairActive = A11yWatchdog.repairKind.value != A11yRepairKind.NONE
-            val alwaysOn = FloatingBubbleManager.isAlwaysOnScreen.value
+            val repairActive = repairWantsRing()
+            val alwaysOn = FloatingBubbleManager.restsOnScreen()
             if (isVisible || repairActive) {
                 val imeTop = FloatingBubbleManager.imeTopPx.value
                 dragSnapHandler.updateImeTopPx(imeTop)
@@ -2131,6 +2204,7 @@ class FloatingOverlayWindowManager(private val context: Context) {
     }
 
     private fun revealBubble(root: View) {
+        if (mustWaitForInternet()) return
         if (!root.isAttachedToWindow) {
             attachWithRetry("reveal")
         }
@@ -2259,9 +2333,9 @@ class FloatingOverlayWindowManager(private val context: Context) {
     fun restoreOverlayVisibility(isKeyboardOpen: Boolean) {
         mainHandler.post {
             val root = overlayView ?: return@post
-            val repairActive = A11yWatchdog.repairKind.value != A11yRepairKind.NONE
+            val repairActive = repairWantsRing()
             if (isKeyboardOpen ||
-                FloatingBubbleManager.isAlwaysOnScreen.value ||
+                FloatingBubbleManager.restsOnScreen() ||
                 repairActive ||
                 overlayRecording.value ||
                 overlayExpanded.value
@@ -2286,9 +2360,11 @@ class FloatingOverlayWindowManager(private val context: Context) {
         // holds isKeyboardVisible=true while sessionProtected=true even if the user closed the keyboard.
         val isKeyboardOpen = FloatingBubbleManager.isKeyboardVisible.value &&
             FloatingBubbleManager.isImeActuallyVisible.value
-        val alwaysOn = FloatingBubbleManager.isAlwaysOnScreen.value
-        val repairActive = A11yWatchdog.repairKind.value != A11yRepairKind.NONE
+        val alwaysOn = FloatingBubbleManager.restsOnScreen()
+        val repairActive = repairWantsRing()
         val root = overlayView ?: return
+        val wanted = isSessionActive || isKeyboardOpen || repairActive || alwaysOn
+        if (wanted && !isSessionActive && mustWaitForInternet()) return
         if (!isSessionActive && !isKeyboardOpen && !repairActive) {
             if (!alwaysOn) {
                 visibilityAnimToken++

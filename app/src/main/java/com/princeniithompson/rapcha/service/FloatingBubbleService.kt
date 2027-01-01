@@ -32,7 +32,9 @@ import com.princeniithompson.rapcha.service.floating.FloatingDictationSessionMan
 import com.princeniithompson.rapcha.service.floating.FloatingNotificationManager
 import com.princeniithompson.rapcha.service.floating.FloatingOverlayWindowManager
 import com.princeniithompson.rapcha.service.floating.FloatingTextInjector
+import com.princeniithompson.rapcha.service.floating.InternetWatch
 import com.princeniithompson.rapcha.service.floating.RapchaTextInserter
+import com.princeniithompson.rapcha.service.floating.RingRules
 import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowFinishSignal
 import com.princeniithompson.rapcha.ui.components.overlay.PixelGlowFinishStage
 import com.princeniithompson.rapcha.websocket.GeminiLiveWebSocketClient
@@ -113,6 +115,10 @@ class FloatingBubbleService : Service() {
 
     private lateinit var overlayWindowManager: FloatingOverlayWindowManager
     private lateinit var sessionManager: FloatingDictationSessionManager
+    private var internetWatch: InternetWatch? = null
+
+    /** True while the standing notification says "Internet is off". */
+    private var notificationSaysOff = false
 
     @Volatile
     private var sessionLimitAutoFinish = false
@@ -150,6 +156,16 @@ class FloatingBubbleService : Service() {
                     watchdogBackedOff = false
                     watchdogJob?.cancel()
                     watchdogJob = null
+                    if (componentsReady() && RingRules.leavesWithTheScreen(
+                            internetOff = FloatingBubbleManager.isInternetOff.value,
+                            hideWhenOff = FloatingBubbleManager.hideWhenOffline.value,
+                            busy = isRingBusy()
+                        )
+                    ) {
+                        overlayWindowManager.hideOverlayImmediately(
+                            com.princeniithompson.rapcha.diagnostics.BubbleHealthLog.HIDE_INTERNET_OFF
+                        )
+                    }
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenInteractive = true
@@ -236,7 +252,7 @@ class FloatingBubbleService : Service() {
                 ACTION_SHOW -> {
                     FloatingNotificationManager.cancelRestoreNotification(this)
                     rebuildOverlayIfNeeded("action_show")
-                    if (FloatingBubbleManager.isKeyboardVisible.value || A11yWatchdog.repairKind.value != A11yRepairKind.NONE) {
+                    if (FloatingBubbleManager.isKeyboardVisible.value || overlayWindowManager.repairWantsRing()) {
                         overlayWindowManager.showImmediately("action_show")
                     }
                 }
@@ -253,7 +269,7 @@ class FloatingBubbleService : Service() {
                         FloatingBubbleManager.notifyKeyboardVisibility(true)
                     }
                     overlayWindowManager.restoreOverlayVisibility(
-                        isKeyboardOpen = imeUp || A11yWatchdog.repairKind.value != A11yRepairKind.NONE
+                        isKeyboardOpen = imeUp || overlayWindowManager.repairWantsRing()
                     )
                 }
                 ACTION_REPAIR_A11Y -> {
@@ -286,6 +302,11 @@ class FloatingBubbleService : Service() {
 
         FloatingBubbleManager.loadBubbleChrome(this)
         FloatingBubbleManager.isAlwaysOnScreenSync(this)
+        FloatingBubbleManager.loadRingSwitches(this)
+        internetWatch = InternetWatch(this) { off -> onInternetChanged(off) }.also {
+            it.start()
+            FloatingBubbleManager.setInternetOff(it.isOff)
+        }
         overlayWindowManager = FloatingOverlayWindowManager(this)
         sessionManager = FloatingDictationSessionManager(
             context = this,
@@ -346,6 +367,13 @@ class FloatingBubbleService : Service() {
         if (screenInteractive) {
             startWatchdogs()
         }
+        if (FloatingBubbleManager.isInternetOff.value) {
+            // The first notification went out before we knew about the internet.
+            serviceScope.launch {
+                delay(1_500L)
+                refreshStandingNotification()
+            }
+        }
     }
 
     private fun registerDisplayListener() {
@@ -376,6 +404,7 @@ class FloatingBubbleService : Service() {
     }
 
     private fun initOverlayWindow() {
+        overlayWindowManager.onRingShownChanged = { refreshStandingNotification() }
         overlayWindowManager.initOverlay(
             onRingClick = { onRingClicked() },
             onCancelClick = { onCancelClicked() },
@@ -457,7 +486,64 @@ class FloatingBubbleService : Service() {
 
     fun onAlwaysOnScreenChanged(enabled: Boolean) {
         if (!componentsReady()) return
-        overlayWindowManager.onAlwaysOnScreenChanged(enabled, isBubbleSessionActive())
+        overlayWindowManager.onAlwaysOnScreenChanged(
+            enabled = enabled && FloatingBubbleManager.mayRestOnScreen(),
+            isSessionActive = isBubbleSessionActive()
+        )
+    }
+
+    private fun isRingBusy(): Boolean =
+        isBubbleSessionActive() || overlayWindowManager.overlayExpanded.value || overlayWindowManager.isTelescopeOverlayActive()
+
+    fun isInternetReallyOff(): Boolean = internetWatch?.isReallyOff() ?: false
+
+    /** Off: a ring that is here stays. On: the ring comes by itself, also when the keyboard is already open. */
+    private fun onInternetChanged(off: Boolean) {
+        FloatingBubbleManager.setInternetOff(off)
+        if (!off) onRingRulesChanged()
+        refreshStandingNotification()
+    }
+
+    /** "Hide in landscape" was changed, the phone was turned, or the internet came back. */
+    fun onRingRulesChanged() {
+        if (componentsReady()) overlayWindowManager.onRingRulesChanged()
+    }
+
+    /** The user turned the switch himself, so he sees at once what it does. */
+    fun onHideWhenOfflineChanged(enabled: Boolean) {
+        if (!componentsReady()) return
+        if (enabled && FloatingBubbleManager.isInternetOff.value && !isRingBusy()) {
+            overlayWindowManager.hideOverlayImmediately(
+                com.princeniithompson.rapcha.diagnostics.BubbleHealthLog.HIDE_INTERNET_OFF
+            )
+        } else {
+            overlayWindowManager.onRingRulesChanged()
+        }
+        refreshStandingNotification()
+    }
+
+    /** The ring is hidden because the internet is off. The standing notification says so. */
+    private fun isHiddenByInternet(): Boolean = FloatingBubbleManager.isInternetOff.value &&
+        FloatingBubbleManager.hideWhenOffline.value &&
+        ::overlayWindowManager.isInitialized && !overlayWindowManager.isWindowVisible()
+
+    private fun idleNotification(): android.app.Notification {
+        notificationSaysOff = isHiddenByInternet()
+        return if (notificationSaysOff) {
+            FloatingNotificationManager.buildInternetOffNotification(this)
+        } else {
+            FloatingNotificationManager.buildNotification(this, "Floating voice bubble is active")
+        }
+    }
+
+    /** Changes the words of the notification that is always there. Never shows a new one, never makes a sound. */
+    private fun refreshStandingNotification() {
+        if (isHiddenByInternet() == notificationSaysOff || isBubbleSessionActive()) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+        val isThere = runCatching {
+            nm.activeNotifications.any { it.id == FloatingNotificationManager.NOTIFICATION_ID }
+        }.getOrDefault(false)
+        if (isThere) runCatching { nm.notify(FloatingNotificationManager.NOTIFICATION_ID, idleNotification()) }
     }
 
     private fun rebuildOverlayIfNeeded(reason: String) {
@@ -608,7 +694,7 @@ class FloatingBubbleService : Service() {
                             }
                             overlayWindowManager.restoreOverlayVisibility(
                                 FloatingBubbleManager.isKeyboardVisible.value ||
-                                    A11yWatchdog.repairKind.value != A11yRepairKind.NONE
+                                    overlayWindowManager.repairWantsRing()
                             )
                         }
                     }
@@ -719,7 +805,7 @@ class FloatingBubbleService : Service() {
      */
     private fun enterSpecialUseForeground(): Boolean {
         FloatingNotificationManager.createChannel(this)
-        val notification = FloatingNotificationManager.buildNotification(this, "Floating voice bubble is active")
+        val notification = idleNotification()
         val plan = FgsStartupDecision.evaluatePlan(
             sdkInt = Build.VERSION.SDK_INT,
             isRecordingStarting = false,
@@ -772,7 +858,7 @@ class FloatingBubbleService : Service() {
                     message = "from=$plan to=$fallback kind=${e.javaClass.simpleName} detail=${e.message?.take(120)}"
                 )
                 try {
-                    val activeNotif = FloatingNotificationManager.buildNotification(this, "Floating voice bubble is active")
+                    val activeNotif = idleNotification()
                     startForegroundForPlan(activeNotif, fallback)
                 } catch (fallbackEx: Throwable) {
                     com.princeniithompson.rapcha.diagnostics.BubbleHealthLog.record(
@@ -794,7 +880,7 @@ class FloatingBubbleService : Service() {
         val keyboard = access?.isImeVisibleNow() == true
         val field = access?.hasFocusedEditableField() == true
         val recording = ::sessionManager.isInitialized && sessionManager.isRecording
-        val alwaysOn = FloatingBubbleManager.isAlwaysOnScreen.value
+        val alwaysOn = FloatingBubbleManager.restsOnScreen()
         if (decideRingTap(recording, keyboard, field, alwaysOn) == RingTap.HIDE) {
             FloatingBubbleManager.noteBubbleHideSignal()
             overlayWindowManager.onKeyboardVisibilityChanged(isVisible = false, isSessionActive = false)
@@ -1258,7 +1344,7 @@ class FloatingBubbleService : Service() {
         if (keyboardRecheckShouldHide(
                 FloatingBubbleManager.isKeyboardVisible.value,
                 isBubbleSessionActive(),
-                FloatingBubbleManager.isAlwaysOnScreen.value
+                FloatingBubbleManager.restsOnScreen()
             )
         ) {
             overlayWindowManager.onKeyboardVisibilityChanged(isVisible = false, isSessionActive = false)
@@ -1273,7 +1359,7 @@ class FloatingBubbleService : Service() {
         if (keyboardRecheckShouldHide(
                 imeVisible,
                 isBubbleSessionActive(),
-                FloatingBubbleManager.isAlwaysOnScreen.value
+                FloatingBubbleManager.restsOnScreen()
             )
         ) {
             FloatingBubbleManager.noteBubbleHideSignal()
@@ -1338,7 +1424,11 @@ class FloatingBubbleService : Service() {
             sessionManager.release()
         }
         FloatingBubbleManager.setNetworkProblem(false)
+        internetWatch?.stop()
+        internetWatch = null
+        FloatingBubbleManager.setInternetOff(false)
         if (::overlayWindowManager.isInitialized) {
+            overlayWindowManager.onRingShownChanged = null
             overlayWindowManager.onDestroy()
         }
         serviceScope.cancel()

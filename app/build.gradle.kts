@@ -13,8 +13,8 @@ android {
     applicationId = "com.princeniithompson.rapcha"
     minSdk = 24
     targetSdk = 37
-    versionCode = 34
-    versionName = "lean-34"
+    versionCode = 35
+    versionName = "lean-35"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

@@ -45,9 +45,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -410,8 +412,13 @@ internal class KitchenEngine(
     companion object {
         private const val HOUR = 3_600_000L
         private const val WEEK = 7 * 24 * HOUR
-        const val OPEN_GAP = 60_000L
-        const val BACKGROUND_GAP = 5 * HOUR
+        /** The person opens the app: look at once, only not two times in the same moment. */
+        const val OPEN_GAP = 5_000L
+        /** The person tapped OK: is there one more? */
+        const val OK_GAP = 1_000L
+        /** While the app stays open. */
+        const val STAY_GAP = 55_000L
+        const val BACKGROUND_GAP = HOUR / 2
         private const val MOST_NEWS = 3
     }
 
@@ -625,6 +632,7 @@ object KitchenLink {
 
     @Volatile private var engine: KitchenEngine? = null
     @Volatile private var appIsOpen = false
+    private var looking: Job? = null
 
     @Synchronized
     private fun engine(context: Context): KitchenEngine = engine ?: run {
@@ -671,14 +679,29 @@ object KitchenLink {
         schedule(context)
     }
 
-    /** The app is on the screen. Looks for news, at most one time in a minute. */
+    /** The app is on the screen. Looks for news at once, and then one time in a minute until it is closed. */
+    @Synchronized
     fun onAppOpened(context: Context) {
         appIsOpen = true
         show(context)
-        scope.launch { sync(context, KitchenEngine.OPEN_GAP) }
+        val app = context.applicationContext ?: context
+        scope.launch { sync(app, KitchenEngine.OPEN_GAP) }
+        looking?.cancel()
+        looking = scope.launch {
+            while (isActive) {
+                delay(60_000L)
+                lookForNews(app, KitchenEngine.STAY_GAP)
+            }
+        }
     }
 
-    fun onAppClosed() { appIsOpen = false }
+    @Synchronized
+    fun onAppClosed() {
+        appIsOpen = false
+        // What is on its way still arrives. Only the look of every minute stops.
+        looking?.cancel()
+        looking = null
+    }
 
     /** "Yes" or "No". Nothing goes out before "Yes". The first log goes out right after it. */
     fun choose(context: Context, yes: Boolean) {
@@ -698,6 +721,8 @@ object KitchenLink {
         engine(context).newsOk(id)
         show(context)
         notifications(context)?.cancel(NEWS_NOTIFICATION)
+        // Maybe one more came in the meantime. Then it shows right away.
+        scope.launch { lookForNews(context, KitchenEngine.OK_GAP) }
     }
 
     /** Call it when the card is really on the screen. */
@@ -707,6 +732,11 @@ object KitchenLink {
 
     internal fun inBackground(context: Context, done: () -> Unit): Job = scope.launch {
         try { sync(context, KitchenEngine.BACKGROUND_GAP) } finally { done() }
+    }
+
+    /** Only news, no log. One small question, so it can be asked often. */
+    private suspend fun lookForNews(context: Context, gap: Long) = gate.withLock {
+        if (engine(context).readNews(gap).isNotEmpty()) show(context)
     }
 
     private suspend fun sync(context: Context, newsGap: Long) = gate.withLock {
@@ -720,16 +750,19 @@ object KitchenLink {
         show(context)
     }
 
-    // ---- every 6 hours, also when the app is closed ----
+    // ---- every 3 hours, also when the app is closed ----
+
+    private const val EVERY = 3 * 3_600_000L
 
     private fun schedule(context: Context) {
         val app = context.applicationContext ?: context
         runCatching {
             val jobs = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
-            if (jobs.getPendingJob(JOB_ID) != null) return
+            // An older version asked every 6 hours. Then plan it new.
+            if (jobs.getPendingJob(JOB_ID)?.intervalMillis == EVERY) return
             jobs.schedule(
                 JobInfo.Builder(JOB_ID, ComponentName(app, KitchenJobService::class.java))
-                    .setPeriodic(6 * 3_600_000L)
+                    .setPeriodic(EVERY)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setPersisted(true)
                     .build()

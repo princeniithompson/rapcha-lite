@@ -166,6 +166,46 @@ class ScreensFTest {
     }
 
     @Test
+    fun p082a_hide_in_landscape_on() = launchSettings {
+        FloatingBubbleManager.setHideInLandscape(ScreensCommon.app(), true)
+        ScreensCommon.settle(rule, 400L)
+        rule.onNodeWithTag("hide_in_landscape_row").performClick()
+        ScreensCommon.settle(rule, 3200L)
+        rule.onNodeWithTag("control_explain_sheet_hideinlandscape").assertIsDisplayed()
+        ScreensCommon.captureScreen("082a_hide_in_landscape_on")
+    }
+
+    @Test
+    fun p082a_hide_in_landscape_off() = launchSettings {
+        FloatingBubbleManager.setHideInLandscape(ScreensCommon.app(), false)
+        ScreensCommon.settle(rule, 400L)
+        rule.onNodeWithTag("hide_in_landscape_row").performClick()
+        ScreensCommon.settle(rule, 3200L)
+        rule.onNodeWithTag("control_explain_sheet_hideinlandscape").assertIsDisplayed()
+        ScreensCommon.captureScreen("082a_hide_in_landscape_off")
+    }
+
+    @Test
+    fun p082b_hide_when_offline_on() = launchSettings {
+        FloatingBubbleManager.setHideWhenOffline(ScreensCommon.app(), true)
+        ScreensCommon.settle(rule, 400L)
+        rule.onNodeWithTag("hide_when_offline_row").performClick()
+        ScreensCommon.settle(rule, 3200L)
+        rule.onNodeWithTag("control_explain_sheet_hidewhenoffline").assertIsDisplayed()
+        ScreensCommon.captureScreen("082b_hide_when_offline_on")
+    }
+
+    @Test
+    fun p082b_hide_when_offline_off() = launchSettings {
+        FloatingBubbleManager.setHideWhenOffline(ScreensCommon.app(), false)
+        ScreensCommon.settle(rule, 400L)
+        rule.onNodeWithTag("hide_when_offline_row").performClick()
+        ScreensCommon.settle(rule, 3200L)
+        rule.onNodeWithTag("control_explain_sheet_hidewhenoffline").assertIsDisplayed()
+        ScreensCommon.captureScreen("082b_hide_when_offline_off")
+    }
+
+    @Test
     fun p083_pixel_glow_on() = launchSettings {
         FloatingBubbleManager.setPixelGlowStartAboveKeyboard(ScreensCommon.app(), true)
         ScreensCommon.settle(rule, 400L)

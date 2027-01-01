@@ -45,7 +45,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SignalCellularAlt2Bar
+import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.TripOrigin
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -560,6 +562,10 @@ fun AppSettingsScreen(
     onBubbleToggle: (Boolean) -> Unit = {},
     isAlwaysOnScreen: Boolean = false,
     onAlwaysOnScreenToggle: (Boolean) -> Unit = {},
+    isHideInLandscape: Boolean = true,
+    onHideInLandscapeToggle: (Boolean) -> Unit = {},
+    isHideWhenOffline: Boolean = true,
+    onHideWhenOfflineToggle: (Boolean) -> Unit = {},
     isPixelGlowStartAboveKeyboard: Boolean = true,
     onPixelGlowStartAboveKeyboardToggle: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -673,7 +679,7 @@ fun AppSettingsScreen(
                     onClick = onOpenKeepAwake
                 )
 
-                // 2. Controls (2x2 ControlTile, tap to switch, hold to see how)
+                // 2. Controls (2x3 ControlTile, tap to see how it works and to switch it)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsGroupHeading(title = "Controls")
                     EqualCards(columns = 2, gap = 8.dp) {
@@ -703,6 +709,24 @@ fun AppSettingsScreen(
                             onExplain = { explainingFeature = Feature.AlwaysOn },
                             rowTag = "always_on_screen_row",
                             switchTag = "always_on_screen_switch"
+                        )
+                        ControlTile(
+                            title = "Hide in landscape",
+                            icon = Icons.Rounded.StayCurrentLandscape,
+                            on = isHideInLandscape,
+                            onToggle = onHideInLandscapeToggle,
+                            onExplain = { explainingFeature = Feature.HideInLandscape },
+                            rowTag = "hide_in_landscape_row",
+                            switchTag = "hide_in_landscape_switch"
+                        )
+                        ControlTile(
+                            title = "Hide when internet is off",
+                            icon = Icons.Rounded.WifiOff,
+                            on = isHideWhenOffline,
+                            onToggle = onHideWhenOfflineToggle,
+                            onExplain = { explainingFeature = Feature.HideWhenOffline },
+                            rowTag = "hide_when_offline_row",
+                            switchTag = "hide_when_offline_switch"
                         )
                         ControlTile(
                             title = pixelGlowTitle,
@@ -808,18 +832,24 @@ fun AppSettingsScreen(
             smartIcon = Icons.Rounded.AutoAwesome,
             ringIcon = Icons.Rounded.TripOrigin,
             pinIcon = Icons.Rounded.PushPin,
+            landscapeIcon = Icons.Rounded.StayCurrentLandscape,
+            offlineIcon = Icons.Rounded.WifiOff,
             keyboardIcon = Icons.Rounded.Keyboard
         )
         val isOn = when (feature) {
             Feature.SmartMode -> isSmartMode
             Feature.VoiceRing -> isBubbleEnabled
             Feature.AlwaysOn -> isAlwaysOnScreen
+            Feature.HideInLandscape -> isHideInLandscape
+            Feature.HideWhenOffline -> isHideWhenOffline
             Feature.PixelGlow -> isPixelGlowStartAboveKeyboard
         }
         val onToggle: (Boolean) -> Unit = when (feature) {
             Feature.SmartMode -> onSmartModeToggle
             Feature.VoiceRing -> onBubbleToggle
             Feature.AlwaysOn -> onAlwaysOnScreenToggle
+            Feature.HideInLandscape -> onHideInLandscapeToggle
+            Feature.HideWhenOffline -> onHideWhenOfflineToggle
             Feature.PixelGlow -> onPixelGlowStartAboveKeyboardToggle
         }
         ControlExplainSheet(

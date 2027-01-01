@@ -125,6 +125,8 @@ fun VoiceTypingScreen(
 
     val isBubbleEnabled by viewModel.isBubbleEnabled.collectAsState()
     val isAlwaysOnScreen by viewModel.isAlwaysOnScreen.collectAsState()
+    val isHideInLandscape by viewModel.hideInLandscape.collectAsState()
+    val isHideWhenOffline by viewModel.hideWhenOffline.collectAsState()
     val isPixelGlowStartAboveKeyboard by viewModel.pixelGlowStartAboveKeyboard.collectAsState()
     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsState()
     val hasOverlayPermissionFlow by viewModel.hasOverlayPermission.collectAsState()
@@ -564,6 +566,10 @@ fun VoiceTypingScreen(
                     }
                     viewModel.setAlwaysOnScreen(enabled)
                 },
+                isHideInLandscape = isHideInLandscape,
+                onHideInLandscapeToggle = { viewModel.setHideInLandscape(it) },
+                isHideWhenOffline = isHideWhenOffline,
+                onHideWhenOfflineToggle = { viewModel.setHideWhenOffline(it) },
                 isPixelGlowStartAboveKeyboard = isPixelGlowStartAboveKeyboard,
                 onPixelGlowStartAboveKeyboardToggle = { enabled ->
                     viewModel.setPixelGlowStartAboveKeyboard(enabled)

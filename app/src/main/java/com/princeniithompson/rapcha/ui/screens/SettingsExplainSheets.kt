@@ -27,6 +27,7 @@ import com.princeniithompson.rapcha.ui.expressive.RapchaSheet
 import com.princeniithompson.rapcha.ui.expressive.RapchaSwitch
 import com.princeniithompson.rapcha.ui.expressive.RapchaType
 import com.princeniithompson.rapcha.ui.expressive.SquareCookie
+import com.princeniithompson.rapcha.ui.expressive.WholeWords
 import com.princeniithompson.rapcha.ui.expressive.rapchaTones
 import java.util.Locale
 
@@ -38,7 +39,7 @@ internal data class ControlExplainSpec(
     val offLine: String
 )
 
-internal fun controlExplainSpec(feature: Feature, pixelGlowTitle: String, smartIcon: ImageVector, ringIcon: ImageVector, pinIcon: ImageVector, keyboardIcon: ImageVector): ControlExplainSpec =
+internal fun controlExplainSpec(feature: Feature, pixelGlowTitle: String, smartIcon: ImageVector, ringIcon: ImageVector, pinIcon: ImageVector, landscapeIcon: ImageVector, offlineIcon: ImageVector, keyboardIcon: ImageVector): ControlExplainSpec =
     when (feature) {
         Feature.SmartMode -> ControlExplainSpec(
             feature = feature,
@@ -60,6 +61,20 @@ internal fun controlExplainSpec(feature: Feature, pixelGlowTitle: String, smartI
             icon = pinIcon,
             onLine = "Always on, but out of your way. Shows up when you need it",
             offLine = "Hidden until you tap a text box"
+        )
+        Feature.HideInLandscape -> ControlExplainSpec(
+            feature = feature,
+            title = "Hide in landscape",
+            icon = landscapeIcon,
+            onLine = "No ring in games and videos. It only comes when you type",
+            offLine = "With Always on, the ring stays in games and videos too"
+        )
+        Feature.HideWhenOffline -> ControlExplainSpec(
+            feature = feature,
+            title = "Hide when internet is off",
+            icon = offlineIcon,
+            onLine = "No internet, no ring. It comes back by itself",
+            offLine = "The ring also comes without internet"
         )
         Feature.PixelGlow -> ControlExplainSpec(
             feature = feature,
@@ -108,7 +123,7 @@ internal fun ControlExplainSheet(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
+                    WholeWords(
                         text = spec.title,
                         style = RapchaType.SheetTitle,
                         color = c.onSurface

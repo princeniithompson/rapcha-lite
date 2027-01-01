@@ -327,7 +327,10 @@ fun WhatIsSentSheet(onDismiss: () -> Unit) {
 
     RapchaSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().testTag("what_is_sent_sheet"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("What is sent", style = RapchaType.SheetTitle, color = c.onSurface, modifier = Modifier.semantics { heading() })
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("What is sent", style = RapchaType.SheetTitle, color = c.onSurface, modifier = Modifier.semantics { heading() })
+                Text("This is the next one. After sending it starts again from 0", style = RapchaType.Soft, color = c.onSurfaceVariant)
+            }
             val l = log
             if (l == null) {
                 Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { MorphLoader(size = 48.dp, color = c.primary) }

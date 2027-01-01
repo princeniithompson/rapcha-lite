@@ -73,6 +73,9 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -90,6 +93,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,6 +154,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -1728,7 +1733,30 @@ fun LeftRing(
 
 // ───────────────────────────── 9. SETTINGS TILES AND "HOLD TO SEE HOW" ─────────────────────────────
 
-/** Settings tile. Tap = switch it on or off. Hold = show how it works. */
+/** A title whose words stay whole. With very big text it gets a little smaller before a word would be cut in two. */
+@Composable
+fun WholeWords(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    val fontScale = LocalDensity.current.fontScale
+    var size by remember(text, fontScale) { mutableFloatStateOf(1f) }
+    Text(
+        text = text,
+        style = style.copy(
+            fontSize = style.fontSize * size,
+            lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * size else style.lineHeight
+        ),
+        color = color,
+        onTextLayout = { result ->
+            val cut = (0 until result.lineCount - 1).any { line ->
+                val end = result.getLineEnd(line)
+                end in 1 until text.length && !text[end - 1].isWhitespace() && !text[end].isWhitespace()
+            }
+            if (cut && size > 0.65f) size -= 0.05f
+        },
+        modifier = modifier
+    )
+}
+
+/** Settings tile. Tap = show how it works, with the switch. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ControlTile(
@@ -1790,10 +1818,9 @@ fun ControlTile(
                     Box(Modifier.size(24.dp).border(2.dp, c.outline, CircleShape))
                 }
             }
-            Text(
+            WholeWords(
                 title,
-                style = RapchaType.Soft,
-                fontWeight = FontWeight.SemiBold,
+                style = RapchaType.Soft.copy(fontWeight = FontWeight.SemiBold),
                 color = if (on) c.onPrimaryContainer else c.onSurface,
                 modifier = Modifier.padding(top = 10.dp)
             )
@@ -1830,7 +1857,7 @@ fun ControlTile(
     }
 }
 
-enum class Feature { SmartMode, VoiceRing, AlwaysOn, PixelGlow }
+enum class Feature { SmartMode, VoiceRing, AlwaysOn, HideInLandscape, HideWhenOffline, PixelGlow }
 
 /**
  * The little moving picture in the "hold to see how" sheet. It plays when it opens, when [on] changes
@@ -1859,6 +1886,8 @@ fun FeaturePicture(feature: Feature, on: Boolean, modifier: Modifier = Modifier)
                 Feature.SmartMode -> SmartModeScene(on)
                 Feature.VoiceRing -> VoiceRingScene(on)
                 Feature.AlwaysOn -> AlwaysOnScene(on)
+                Feature.HideInLandscape -> HideInLandscapeScene(on)
+                Feature.HideWhenOffline -> HideWhenOfflineScene(on)
                 Feature.PixelGlow -> PixelGlowScene(on)
             }
         }
@@ -2213,6 +2242,214 @@ private fun AlwaysOnScene(on: Boolean) {
                 .background(c.onSurface.copy(alpha = 0.35f), CircleShape)
                 .border(3.dp, c.surface.copy(alpha = 0.75f), CircleShape)
         )
+    }
+}
+
+/** The phone turns and a game starts. ON: the ring goes, and only the keyboard brings it. OFF: it stays on the game. */
+@Composable
+private fun HideInLandscapeScene(on: Boolean) {
+    val c = MaterialTheme.colorScheme
+    val view = LocalView.current
+    var sideways by remember { mutableStateOf(false) }
+    var game by remember { mutableStateOf(false) }
+    var ring by remember { mutableStateOf(true) }
+    var keyboard by remember { mutableStateOf(false) }
+    var inTheWay by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(700)
+        if (on) ring = false
+        sideways = true
+        view.tick()
+        delay(420)
+        game = true
+        if (on) {
+            delay(1500)
+            keyboard = true
+            delay(420)
+            ring = true
+            view.tick()
+            delay(1500)
+            ring = false
+            keyboard = false
+        } else {
+            delay(800)
+            inTheWay = true
+        }
+    }
+    val turn by animateFloatAsState(if (sideways) 1f else 0f, RapchaMotion.bounce(650), label = "turn")
+    val gameAlpha by animateFloatAsState(if (game) 1f else 0f, RapchaMotion.smooth(300), label = "game")
+    val out by animateFloatAsState(if (ring) 1f else 0f, if (ring) RapchaMotion.bounce(500) else RapchaMotion.smooth(220), label = "ring_out")
+    val up by animateDpAsState(if (keyboard) 38.dp else 0.dp, RapchaMotion.smooth(420), label = "wide_keyboard")
+    val isDark = c.background.luminance() < 0.5f
+    val phoneBg = if (isDark) c.surfaceContainerHigh else c.surface
+    val phoneBorder = if (isDark) c.onSurfaceVariant.copy(alpha = 0.72f) else c.surfaceContainerHigh
+    val lineColor = if (isDark) c.onSurfaceVariant.copy(alpha = 0.65f) else c.surfaceContainerHigh
+    val keyBg = if (isDark) c.onSurfaceVariant.copy(alpha = 0.45f) else c.surface
+    Box(Modifier.size(width = 172.dp, height = 160.dp), contentAlignment = Alignment.Center) {
+        // The phone itself. It really turns.
+        Box(
+            Modifier
+                .size(width = 98.dp, height = 156.dp)
+                .graphicsLayer {
+                    rotationZ = -90f * turn
+                    shape = RoundedCornerShape(18.dp)
+                    clip = true
+                }
+                .background(phoneBg)
+                .border(2.dp, phoneBorder, RoundedCornerShape(18.dp))
+        ) {
+            Column(
+                Modifier
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                    .graphicsLayer { alpha = 1f - gameAlpha },
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (part in listOf(1f, 0.7f, 1f)) {
+                    Box(Modifier.fillMaxWidth(part).height(8.dp).background(lineColor, CircleShape))
+                }
+            }
+        }
+        // The game on the turned phone.
+        Box(
+            Modifier
+                .size(width = 152.dp, height = 94.dp)
+                .graphicsLayer {
+                    alpha = gameAlpha
+                    shape = RoundedCornerShape(16.dp)
+                    clip = true
+                }
+                .background(c.primaryContainer)
+        ) {
+            Icon(
+                Icons.Rounded.SportsEsports,
+                contentDescription = null,
+                tint = c.onPrimaryContainer,
+                modifier = Modifier.align(Alignment.Center).offset(y = -up / 2).size(40.dp)
+            )
+            for ((edge, ball) in listOf(Alignment.BottomStart to 24.dp, Alignment.BottomEnd to 16.dp)) {
+                Box(
+                    Modifier
+                        .align(edge)
+                        .padding(9.dp)
+                        .size(ball)
+                        .background(c.onPrimaryContainer.copy(alpha = 0.28f), CircleShape)
+                )
+            }
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset(y = 38.dp - up)
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .background(if (isDark) c.surfaceContainerHighest else c.surfaceContainerHigh)
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                repeat(2) { Box(Modifier.fillMaxWidth().weight(1f).background(keyBg, RoundedCornerShape(4.dp))) }
+            }
+        }
+        // The ring stays upright. It moves with the edge of the phone.
+        LifesaverRing(
+            28.dp,
+            Modifier
+                .offset(x = 33.dp + 25.dp * turn, y = 6.dp - 22.dp * turn)
+                .graphicsLayer {
+                    scaleX = out
+                    scaleY = out
+                    alpha = out.coerceIn(0f, 1f)
+                }
+        )
+        if (!on) {
+            VerdictCookie(
+                shown = inTheWay,
+                success = false,
+                icon = Icons.Rounded.SportsEsports,
+                modifier = Modifier.offset(x = 74.dp, y = (-36).dp)
+            )
+        }
+    }
+}
+
+/** A tap on the text box without internet. ON: no ring until the internet is back. OFF: the ring comes anyway. */
+@Composable
+private fun HideWhenOfflineScene(on: Boolean) {
+    val c = MaterialTheme.colorScheme
+    val t = rapchaTones()
+    val view = LocalView.current
+    var internet by remember { mutableStateOf(false) }
+    var keyboard by remember { mutableStateOf(false) }
+    var ring by remember { mutableStateOf(false) }
+    var missing by remember { mutableStateOf(false) }
+    var verdict by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(600)
+        keyboard = true
+        view.tick()
+        if (on) {
+            delay(500)
+            missing = true
+            delay(1500)
+            internet = true
+            delay(380)
+            missing = false
+            ring = true
+            view.tick(Tick.Good)
+        } else {
+            delay(450)
+            ring = true
+            delay(700)
+            verdict = true
+        }
+    }
+    val out by animateFloatAsState(if (ring) 1f else 0f, RapchaMotion.bounce(550), label = "ring_out")
+    val ghost by animateFloatAsState(if (missing) 1f else 0f, RapchaMotion.smooth(350), label = "ghost")
+    val isDark = c.background.luminance() < 0.5f
+    Box(Modifier.size(width = 172.dp, height = 160.dp), contentAlignment = Alignment.Center) {
+        MiniPhone(keyboard) { lift ->
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = 7.dp, y = -(8.dp + lift))
+                    .size(width = 55.dp, height = 16.dp)
+                    .background(if (isDark) c.surfaceContainerLowest else c.surfaceContainerLow, CircleShape)
+                    .border(
+                        if (keyboard) 2.dp else 1.5.dp,
+                        if (keyboard) c.primary else if (isDark) c.onSurfaceVariant else c.outline,
+                        CircleShape
+                    )
+            )
+            DashedCircle(28.dp, ghost, Modifier.align(Alignment.BottomEnd).offset(x = (-4).dp, y = (-55).dp))
+            LifesaverRing(
+                28.dp,
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = (-4).dp, y = (-55).dp)
+                    .graphicsLayer {
+                        scaleX = out
+                        scaleY = out
+                        alpha = out.coerceIn(0f, 1f)
+                    }
+            )
+        }
+        // Internet off or on. A new key lets the icon pop when it changes.
+        key(internet) {
+            CookieIcon(
+                icon = if (internet) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                size = 44.dp,
+                iconSize = 24.dp,
+                container = if (internet) t.goodBox else c.errorContainer,
+                content = if (internet) t.good else c.error,
+                modifier = Modifier.align(Alignment.TopStart).popIn()
+            )
+        }
+        if (!on) {
+            VerdictCookie(
+                shown = verdict,
+                success = false,
+                icon = Icons.Rounded.WifiOff,
+                modifier = Modifier.offset(x = 58.dp, y = (-10).dp)
+            )
+        }
     }
 }
 

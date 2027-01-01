@@ -216,6 +216,27 @@ class KitchenLinkTest {
     }
 
     @Test
+    fun theNextNewsComesRightAfterOk() {
+        val p = Phone()
+        p.answer = { _, _ -> KitchenAnswer(200, news("FIRST123", "First", "2026-12-30T13:37:05.12Z")) }
+        assertEquals(listOf("First"), p.engine.readNews(KitchenEngine.OPEN_GAP).map { it.title })
+        // The second news comes a moment later, while the first card is still on the screen.
+        p.answer = { _, _ -> KitchenAnswer(200, news("SECOND12", "Second", "2026-12-30T13:37:09.12Z")) }
+        p.now += 3_000
+        p.engine.newsOk("FIRST123")
+        assertEquals(listOf("Second"), p.engine.readNews(KitchenEngine.OK_GAP).map { it.title })
+        assertEquals(listOf("Second"), p.engine.news().map { it.title })
+        // Two taps in the same moment ask one time only.
+        p.asked.clear()
+        assertTrue(p.engine.readNews(KitchenEngine.OK_GAP).isEmpty())
+        assertTrue(p.asked.isEmpty())
+        // Closed and opened again after a few seconds: it looks again.
+        p.now += 6_000
+        p.engine.readNews(KitchenEngine.OPEN_GAP)
+        assertEquals(1, p.asked.size)
+    }
+
+    @Test
     fun aFullDayStaysSmallAndCanBeUnpacked() {
         val day = (1..150).map { talk(it.toLong(), Outcome.BATCH_FALLBACK, Why.LIVE_DISCONNECTED_DURING_FINALIZE, 4_000L + it * 37, http = 200, events = List(9) { k -> "14:02:1$k.120 switch(wifi->mobile_4G,+${it * k}ms)" }) }
         val log = make(day)

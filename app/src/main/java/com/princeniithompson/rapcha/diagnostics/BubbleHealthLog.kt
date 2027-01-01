@@ -64,6 +64,8 @@ object BubbleHealthLog {
 
     const val HIDE_NO_IME_AFTER_SETTLE = "no_ime_after_settle"
     const val HIDE_USER_HIDDEN = "user_hidden"
+    const val HIDE_INTERNET_OFF = "internet_off"
+    const val HIDE_IN_LANDSCAPE = "landscape"
     const val HIDE_A11Y_LOST = "a11y_lost"
     const val HIDE_OVERLAY_PERMISSION_MISSING = "overlay_permission_missing"
     const val HIDE_SERVICE_DESTROYED = "service_destroyed"
